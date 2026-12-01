@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Windows 11 Explorer command bar: New · Cut Copy Paste Rename Share Delete · Sort · View · Details · More.
 struct CommandBar: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
 
     private var hasSelection: Bool { !model.selection.isEmpty }
@@ -25,7 +26,7 @@ struct CommandBar: View {
             viewMenu
             Spacer(minLength: 0)
             IconButton(symbol: "sidebar.right", help: "Details pane (⌥⇧P)") { model.togglePreview() }
-                .background(model.previewOpen ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .background(model.previewOpen ? theme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
             moreMenu
         }
         .padding(.horizontal, 8)
@@ -95,6 +96,21 @@ struct CommandBar: View {
             }
             Divider()
             Menu("Themes") {
+                ForEach(AppThemeID.allCases) { theme in
+                    Button { model.setTheme(theme) } label: {
+                        if model.theme == theme { Label(theme.title, systemImage: "checkmark") } else { Text(theme.title) }
+                    }
+                }
+                Divider()
+                Menu("Appearance") {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Button { model.setAppearance(appearance) } label: {
+                            Label(appearance.title, systemImage: model.appearance == appearance ? "checkmark" : appearance.symbol)
+                        }
+                    }
+                }
+            }
+            Menu("Icons") {
                 ForEach(IconThemeID.builtInCases) { theme in
                     Button {
                         model.setIconTheme(theme)

@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Left pane: Quick access, user categories, This PC (drives + cloud), lazy folder tree synced with opened folder.
 struct NavigationPane: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
 
     private var systemLinks: [QuickLink] { model.quickLinks }
@@ -49,7 +50,7 @@ struct NavigationPane: View {
                 .padding(.vertical, 8)
                 .padding(.horizontal, 6)
             }
-            .background(Color.primary.opacity(0.03))
+            .background(theme.sidebar)
             .onAppear {
                 scrollToOpenedFolder(model.currentPath, proxy: proxy)
             }
@@ -76,6 +77,7 @@ struct NavigationPane: View {
 }
 
 private struct CollapsibleSectionHeader: View {
+    @Environment(\.theme) private var theme
     let title: String
     let collapsed: Bool
     let onToggle: () -> Void
@@ -101,7 +103,7 @@ private struct CollapsibleSectionHeader: View {
             .padding(.top, 10)
             .padding(.bottom, 2)
             .background(
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: theme.capped(4))
                     .fill(Color.primary.opacity(hovering ? 0.05 : 0))
             )
             .contentShape(Rectangle())
@@ -114,6 +116,7 @@ private struct CollapsibleSectionHeader: View {
 // MARK: - Row
 
 private struct NavRow: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     let name: String
     let path: String
@@ -153,7 +156,7 @@ private struct NavRow: View {
                         .frame(width: 16, height: 16)
                 } else {
                     Image(systemName: symbol ?? "folder")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(theme.accent)
                         .frame(width: 16, height: 16)
                 }
 
@@ -177,9 +180,9 @@ private struct NavRow: View {
         .padding(.trailing, 6)
         .frame(height: 26)
         .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(dropTargeted ? Color.accentColor.opacity(0.3)
-                      : selected ? Color.accentColor.opacity(0.18)
+            RoundedRectangle(cornerRadius: theme.capped(5))
+                .fill(dropTargeted ? theme.accent.opacity(0.3)
+                      : selected ? theme.accent.opacity(0.18)
                       : Color.primary.opacity(hovering ? 0.07 : 0))
         )
         .contentShape(Rectangle())
@@ -407,6 +410,7 @@ private struct CloudRootNode: View {
 // MARK: - Category
 
 private struct CategorySection: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     let category: SidebarCategory
 
@@ -437,7 +441,7 @@ private struct CategorySection: View {
                 Spacer(minLength: 0)
             }
             .padding(.leading, 6).padding(.top, 10).padding(.bottom, 2)
-            .background(RoundedRectangle(cornerRadius: 5).fill(dropTargeted ? Color.accentColor.opacity(0.25) : .clear))
+            .background(RoundedRectangle(cornerRadius: theme.capped(5)).fill(dropTargeted ? theme.accent.opacity(0.25) : .clear))
             .contextMenu {
                 Button("Rename") { model.renamingCategoryID = category.id }
                 Button("Delete category", role: .destructive) { model.deleteCategory(category.id) }

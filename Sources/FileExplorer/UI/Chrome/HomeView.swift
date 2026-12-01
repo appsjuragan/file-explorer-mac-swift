@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The "Home" page, like Windows 11 Explorer's start view: Quick access tiles, then Recent / categories.
 struct HomeView: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     @State private var tab = "recent"
     @State private var recentItems: [FileItem] = []
@@ -16,12 +17,12 @@ struct HomeView: View {
                     ForEach(links, id: \.path) { link in
                         Button { model.navigate(to: link.path) } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: link.icon.symbol).font(.system(size: 20)).foregroundStyle(Color.accentColor).frame(width: 28)
+                                Image(systemName: link.icon.symbol).font(.system(size: 20)).foregroundStyle(theme.accent).frame(width: 28)
                                 Text(link.name).font(.system(size: 12)).lineLimit(1)
                                 Spacer(minLength: 0)
                             }
                             .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                            .background(RoundedRectangle(cornerRadius: theme.capped(8)).fill(Color.primary.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -79,6 +80,7 @@ private struct CategoryItems: View {
 }
 
 private struct HomeRow: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     let item: FileItem
     let removable: Bool
@@ -98,7 +100,7 @@ private struct HomeRow: View {
             }
         }
         .padding(.horizontal, 8).frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hovering ? 0.07 : 0)))
+        .background(RoundedRectangle(cornerRadius: theme.capped(5)).fill(Color.primary.opacity(hovering ? 0.07 : 0)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { model.openItem(item) }

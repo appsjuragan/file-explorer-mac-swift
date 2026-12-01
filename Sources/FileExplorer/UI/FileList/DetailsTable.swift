@@ -115,6 +115,29 @@ private final class GroupCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 }
 
+/// Row whose selection uses the active theme's fill, outline and corner radius.
+private final class ThemedRowView: NSTableRowView {
+    /// Keeps cell text in the normal label color on the translucent fill.
+    override var isEmphasized: Bool {
+        get { false }
+        set {}
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+        let theme = ThemeManager.style
+        let rect = bounds.insetBy(dx: 2, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: theme.itemRadius, yRadius: theme.itemRadius)
+        theme.selectionFill.setFill()
+        path.fill()
+        if let border = theme.selectionBorder {
+            border.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
+    }
+}
+
 // MARK: - Controller
 
 @MainActor
@@ -132,6 +155,7 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
     private var rows: [Row] = []
     private var rowForPath: [String: Int] = [:]
     private var lastVersion = -1
+    private var lastTheme: AppThemeID?
     private var suppress = false
     private var editingPath: String?
     private var editCancelled = false
@@ -207,8 +231,9 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
             table.sizeToFit()
         }
 
-        if model.listVersion != lastVersion {
+        if model.listVersion != lastVersion || model.theme != lastTheme {
             lastVersion = model.listVersion
+            lastTheme = model.theme
             rebuildRows()
             suppress = true
             table.reloadData()
@@ -302,6 +327,11 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         if case .header = rows[row] { return 30 }
         return 26
+    }
+
+    /// Themes draw their own selection; the default theme keeps AppKit's row view.
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        ThemeManager.style.usesSystemListSelection ? nil : ThemedRowView()
     }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {

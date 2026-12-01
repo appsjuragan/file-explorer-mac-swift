@@ -40,6 +40,7 @@ struct WindowDragArea: NSViewRepresentable {
 
 /// Flat, hover-highlighted button used across the command and address bars.
 struct FlatButtonStyle: ButtonStyle {
+    @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -48,7 +49,7 @@ struct FlatButtonStyle: ButtonStyle {
             .padding(.horizontal, 7)
             .frame(minWidth: 28, minHeight: 28)
             .background(
-                RoundedRectangle(cornerRadius: 5)
+                RoundedRectangle(cornerRadius: theme.controlRadius)
                     .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : (hovering && isEnabled ? 0.08 : 0)))
             )
             .opacity(isEnabled ? 1 : 0.35)

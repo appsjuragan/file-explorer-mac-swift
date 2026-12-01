@@ -1,7 +1,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// Manages icon themes (Windows, Mac, Ubuntu, Custom) rendered via vector SVG.
+/// Manages icon themes (Windows, Windows XP, Mac, Ubuntu, Custom) rendered via vector SVG.
 @MainActor
 final class IconThemeManager: ObservableObject {
     static let shared = IconThemeManager()
@@ -151,6 +151,7 @@ final class IconThemeManager: ObservableObject {
     private var themeSVGs: ThemeSVGSet {
         switch currentTheme {
         case .windows, .custom: return WindowsSVGs.set
+        case .windowsXP: return WindowsXPSVGs.set
         case .mac: return MacSVGs.set
         case .ubuntu: return UbuntuSVGs.set
         }

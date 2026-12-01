@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Windows 11 style tab row that doubles as the window's title bar.
 struct TabStrip: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     let leadingInset: CGFloat
 
@@ -11,17 +12,20 @@ struct TabStrip: View {
                 TabButton(model: model, tab: tab, isActive: tab.id == model.activeTabID, canClose: model.tabs.count > 1)
             }
             IconButton(symbol: "plus", help: "New tab (⌘T)") { model.newTab() }
+                .foregroundStyle(theme.titleBarText ?? Color.primary)
             Spacer(minLength: 0)
         }
         .padding(.leading, leadingInset)
         .padding(.trailing, 8)
         .frame(height: 38)
         .background(WindowDragArea())
-        .background(Color.primary.opacity(0.04))
+        .background(theme.titleBar.gradient)
+        .background { if theme.titleBarGlass { WindowGlass() } }
     }
 }
 
 private struct TabButton: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     let tab: Tab
     let isActive: Bool
@@ -44,13 +48,14 @@ private struct TabButton: View {
                     .help("Close tab (⌘W)")
             }
         }
+        .foregroundStyle(isActive ? Color.primary : (theme.titleBarText ?? Color.primary))
         .padding(.horizontal, 10)
         .frame(minWidth: 110, maxWidth: 220, minHeight: 30)
         .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(isActive ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(hovering ? 0.06 : 0))
+            RoundedRectangle(cornerRadius: theme.tabRadius)
+                .fill(isActive ? theme.activeTab : Color.primary.opacity(hovering ? 0.06 : 0))
         )
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(isActive ? 0.1 : 0)))
+        .overlay(RoundedRectangle(cornerRadius: theme.tabRadius).stroke(Color.primary.opacity(isActive ? 0.1 : 0)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { model.setActiveTab(tab.id) }

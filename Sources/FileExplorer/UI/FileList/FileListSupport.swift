@@ -156,14 +156,45 @@ private final class MenuIconButton: NSButton {
     init(symbol: String, tip: String, enabled: Bool, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(frame: .zero)
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?.withSymbolConfiguration(config)
+        title = ""
         isBordered = false
-        imagePosition = .imageOnly
+        imagePosition = .noImage
         toolTip = tip
+        setAccessibilityLabel(tip)
         isEnabled = enabled
         target = self
         action = #selector(fire)
+        installIcon(symbol: symbol, enabled: enabled)
+    }
+
+    /// The glyph lives in its own image view instead of the button cell. The cell sizes its
+    /// drawing box from the symbol's alignment rect, which is shorter than tall glyphs such
+    /// as `trash`, so their top and bottom were cut off. A fixed box with no scaling leaves
+    /// room for the whole glyph.
+    private func installIcon(symbol: String, enabled: Bool) {
+        let config = NSImage.SymbolConfiguration(pointSize: Self.symbolPointSize, weight: .regular)
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        icon.imageScaling = .scaleNone
+        icon.imageAlignment = .alignCenter
+        icon.contentTintColor = enabled ? .labelColor : .tertiaryLabelColor
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: Self.iconBoxSide),
+            icon.heightAnchor.constraint(equalToConstant: Self.iconBoxSide)
+        ])
+    }
+
+    private static let symbolPointSize: CGFloat = 15
+    /// Tallest glyph at this point size is about 20 pt; the box must exceed it.
+    private static let iconBoxSide: CGFloat = 26
+
+    /// Clicks land on the button, not on the decorative image view.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
     }
 
     @available(*, unavailable)

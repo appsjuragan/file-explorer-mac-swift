@@ -2,6 +2,7 @@ import Foundation
 
 enum IconThemeID: String, Codable, CaseIterable, Identifiable {
     case windows = "windows"
+    case windowsXP = "windowsXP"
     case mac = "mac"
     case ubuntu = "ubuntu"
     case custom = "custom"
@@ -11,6 +12,7 @@ enum IconThemeID: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .windows: return "Windows"
+        case .windowsXP: return "Windows XP (Classic)"
         case .mac: return "Mac"
         case .ubuntu: return "Ubuntu"
         case .custom: return "Custom"
@@ -18,7 +20,65 @@ enum IconThemeID: String, Codable, CaseIterable, Identifiable {
     }
 
     static var builtInCases: [IconThemeID] {
-        [.windows, .mac, .ubuntu]
+        [.windows, .windowsXP, .mac, .ubuntu]
+    }
+}
+
+/// Window theme: colors, gradients and corner shapes of the chrome and the file list.
+enum AppThemeID: String, Codable, CaseIterable, Identifiable {
+    case standard
+    case windowsXP
+    case windows7
+    case windows10
+    case windows11
+    case gnome
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .standard: return "Default"
+        case .windowsXP: return "Windows XP"
+        case .windows7: return "Windows 7 Aero"
+        case .windows10: return "Windows 10"
+        case .windows11: return "Windows 11"
+        case .gnome: return "Ubuntu GNOME"
+        }
+    }
+
+    /// Icon set that completes the look; `nil` leaves the user's icons alone.
+    var matchingIconTheme: IconThemeID? {
+        switch self {
+        case .standard: return nil
+        case .windowsXP: return .windowsXP
+        case .windows7, .windows10, .windows11: return .windows
+        case .gnome: return .ubuntu
+        }
+    }
+}
+
+/// Light/dark look of the whole app. `system` follows the macOS setting.
+enum AppAppearance: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
     }
 }
 
@@ -69,6 +129,8 @@ struct Prefs: Codable, Equatable {
     var navigationPaneOpen = true
     var quickAccessCollapsed = false
     var thisPCCollapsed = false
+    var theme: AppThemeID = .standard
+    var appearance: AppAppearance = .system
     var iconTheme: IconThemeID = .windows
     var customIconThemePath: String? = nil
     var previewWidth: Double = 300
@@ -99,6 +161,8 @@ struct Prefs: Codable, Equatable {
         navigationPaneOpen = try c.decodeIfPresent(Bool.self, forKey: .navigationPaneOpen) ?? d.navigationPaneOpen
         quickAccessCollapsed = try c.decodeIfPresent(Bool.self, forKey: .quickAccessCollapsed) ?? d.quickAccessCollapsed
         thisPCCollapsed = try c.decodeIfPresent(Bool.self, forKey: .thisPCCollapsed) ?? d.thisPCCollapsed
+        theme = try c.decodeIfPresent(AppThemeID.self, forKey: .theme) ?? d.theme
+        appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? d.appearance
         iconTheme = try c.decodeIfPresent(IconThemeID.self, forKey: .iconTheme) ?? d.iconTheme
         customIconThemePath = try c.decodeIfPresent(String.self, forKey: .customIconThemePath) ?? d.customIconThemePath
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? d.previewWidth

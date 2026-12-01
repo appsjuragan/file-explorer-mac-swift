@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Back / Forward / Up / Refresh, breadcrumb-or-text address, and search-as-you-type.
 struct AddressBar: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
 
     @State private var editing = false
@@ -59,8 +60,8 @@ struct AddressBar: View {
         .padding(.horizontal, 8)
         .frame(height: 30)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(editing ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: editing ? 1.5 : 1))
+        .background(RoundedRectangle(cornerRadius: theme.fieldRadius).fill(theme.field))
+        .overlay(RoundedRectangle(cornerRadius: theme.fieldRadius).stroke(editing ? theme.accent : theme.border, lineWidth: editing ? 1.5 : 1))
     }
 
     private var breadcrumbs: some View {
@@ -112,7 +113,7 @@ struct AddressBar: View {
         }
         .padding(.horizontal, 8)
         .frame(width: 230, height: 30)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
+        .background(RoundedRectangle(cornerRadius: theme.fieldRadius).fill(theme.field))
+        .overlay(RoundedRectangle(cornerRadius: theme.fieldRadius).stroke(theme.border))
     }
 }

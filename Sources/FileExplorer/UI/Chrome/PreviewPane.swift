@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Details pane: thumbnail, key facts, and a short text preview of the single selected file.
 struct PreviewPane: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
 
     @State private var thumbnail: NSImage?
@@ -23,7 +24,7 @@ struct PreviewPane: View {
                     if let text {
                         Text(text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                             .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                            .background(RoundedRectangle(cornerRadius: theme.capped(6)).fill(Color.primary.opacity(0.05)))
                     }
                     Color.clear.frame(height: 0).task(id: path) { await load(item) }
                 } else if model.selection.count > 1 {
@@ -35,7 +36,7 @@ struct PreviewPane: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color.primary.opacity(0.03))
+        .background(theme.sidebar)
     }
 
     private func header(_ item: FileItem) -> some View {

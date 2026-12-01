@@ -182,15 +182,17 @@ final class GridCell: NSCollectionViewItem {
     }
 
     private func updateAppearance() {
+        let theme = ThemeManager.style
+        view.layer?.cornerRadius = theme.itemRadius
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             if isDropTarget {
-                view.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.35).cgColor
-                view.layer?.borderColor = NSColor.controlAccentColor.cgColor
+                view.layer?.backgroundColor = theme.accentColor.withAlphaComponent(0.35).cgColor
+                view.layer?.borderColor = theme.accentColor.cgColor
                 view.layer?.borderWidth = 2
             } else if isSelected {
-                view.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-                view.layer?.borderColor = NSColor.clear.cgColor
-                view.layer?.borderWidth = 0
+                view.layer?.backgroundColor = theme.selectionFill.cgColor
+                view.layer?.borderColor = (theme.selectionBorder ?? .clear).cgColor
+                view.layer?.borderWidth = theme.selectionBorder == nil ? 0 : 1
             } else {
                 view.layer?.backgroundColor = NSColor.clear.cgColor
                 view.layer?.borderColor = NSColor.clear.cgColor
@@ -256,6 +258,7 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
     private var sections: [ItemSection] = []
     private var indexForPath: [String: IndexPath] = [:]
     private var lastVersion = -1
+    private var lastTheme: AppThemeID?
     private var style: GridStyle?
     private var grouped: Bool?
     private var suppress = false
@@ -323,8 +326,9 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         let layoutChanged = style == nil || newStyle != style || newGrouped != grouped
         if layoutChanged { applyLayout(newStyle, grouped: newGrouped) }
 
-        if model.listVersion != lastVersion || layoutChanged {
+        if model.listVersion != lastVersion || model.theme != lastTheme || layoutChanged {
             lastVersion = model.listVersion
+            lastTheme = model.theme
             sections = model.sections
             indexForPath.removeAll(keepingCapacity: true)
             for (s, section) in sections.enumerated() {

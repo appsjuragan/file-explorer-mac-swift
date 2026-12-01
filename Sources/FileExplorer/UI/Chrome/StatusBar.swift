@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Item count, selection summary, transient message, and the Details / Large-icons toggles.
 struct StatusBar: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
 
     private var summary: String {
@@ -29,7 +30,7 @@ struct StatusBar: View {
         Button { model.setViewMode(mode) } label: { Image(systemName: mode.symbol).font(.system(size: 12)) }
             .buttonStyle(.plain)
             .padding(3)
-            .background(RoundedRectangle(cornerRadius: 4).fill(model.viewMode == mode ? Color.accentColor.opacity(0.25) : .clear))
+            .background(RoundedRectangle(cornerRadius: theme.capped(4)).fill(model.viewMode == mode ? theme.accent.opacity(0.25) : .clear))
             .help(mode.title)
             .disabled(model.isHome)
     }

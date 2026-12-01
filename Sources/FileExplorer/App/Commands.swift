@@ -55,6 +55,21 @@ struct ExplorerCommands: Commands {
             Button("Hidden Items") { model?.toggleShowHidden() }.keyboardShortcut(".", modifiers: [.command, .shift]).disabled(model == nil)
             Divider()
             Menu("Themes") {
+                ForEach(AppThemeID.allCases) { theme in
+                    Button((model?.theme == theme ? "✓ " : "    ") + theme.title) {
+                        model?.setTheme(theme)
+                    }
+                }
+                Divider()
+                Menu("Appearance") {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Button((model?.appearance == appearance ? "✓ " : "    ") + appearance.title) {
+                            model?.setAppearance(appearance)
+                        }
+                    }
+                }
+            }.disabled(model == nil)
+            Menu("Icons") {
                 ForEach(IconThemeID.builtInCases) { theme in
                     Button {
                         model?.setIconTheme(theme)

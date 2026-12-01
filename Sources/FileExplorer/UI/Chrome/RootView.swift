@@ -7,26 +7,30 @@ struct RootView: View {
     @State private var fullScreen = false
 
     private var prefs: Prefs { model.prefs.value }
+    private var theme: ThemeStyle { ThemeStyle.style(for: model.theme) }
 
     var body: some View {
         VStack(spacing: 0) {
             TabStrip(model: model, leadingInset: fullScreen ? 8 : 78)
-            CommandBar(model: model)
-            AddressBar(model: model)
+            VStack(spacing: 0) {
+                CommandBar(model: model)
+                AddressBar(model: model)
+            }
+            .background(theme.toolbar.gradient)
             Divider()
             HStack(spacing: 0) {
                 if model.navigationPaneOpen {
                     NavigationPane(model: model).frame(width: prefs.sidebarWidth)
                     ResizeHandle(value: prefs.sidebarWidth) { model.setSidebarWidth($0) }
                 }
-                ContentArea(model: model)
+                ContentArea(model: model).background(theme.content)
                 if model.previewOpen {
                     ResizeHandle(value: prefs.previewWidth, invert: true) { model.setPreviewWidth($0) }
                     PreviewPane(model: model).frame(width: prefs.previewWidth)
                 }
             }
             Divider()
-            StatusBar(model: model)
+            StatusBar(model: model).background(theme.statusBar.gradient)
         }
         .frame(minWidth: 640, minHeight: 420)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -36,6 +40,8 @@ struct RootView: View {
         .sheet(item: $model.pendingCompression) { CompressionDialog(model: model, pending: $0) }
         .sheet(item: $model.propertiesTarget) { PropertiesSheet(model: model, path: $0.id) }
         .focusedSceneObject(model)
+        .environment(\.theme, theme)
+        .tint(theme.accent)
         .onAppear { model.start() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
             if (note.object as? NSWindow) === model.window { fullScreen = true }

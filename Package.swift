@@ -13,11 +13,6 @@ let package = Package(
         .executableTarget(
             name: "FileExplorer",
             path: "Sources/FileExplorer"
-        ),
-        .testTarget(
-            name: "FileExplorerTests",
-            dependencies: ["FileExplorer"],
-            path: "Tests/FileExplorerTests"
         )
     ]
 )

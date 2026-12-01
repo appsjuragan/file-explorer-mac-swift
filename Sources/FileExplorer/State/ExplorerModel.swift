@@ -153,6 +153,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     var categories: [SidebarCategory] { prefs.value.categories }
     var pinnedLinks: [QuickLink] { prefs.value.pinnedLinks }
     var recents: [String] { prefs.value.recents }
+    var theme: AppThemeID { prefs.value.theme }
+    var appearance: AppAppearance { prefs.value.appearance }
     var iconTheme: IconThemeID { prefs.value.iconTheme }
     var customThemePath: String? { prefs.value.customIconThemePath }
     var customThemeName: String {
@@ -162,6 +164,21 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func toggleQuickAccess() { prefs.value.quickAccessCollapsed.toggle() }
     func toggleThisPC() { prefs.value.thisPCCollapsed.toggle() }
+
+    /// App-wide: preferences are shared, so every open window switches together.
+    /// A theme brings its matching icons along, unless the user runs a custom icon folder.
+    func setTheme(_ theme: AppThemeID) {
+        guard prefs.value.theme != theme else { return }
+        prefs.value.theme = theme
+        ThemeManager.apply(theme: theme, appearance: prefs.value.appearance)
+        if let icons = theme.matchingIconTheme, prefs.value.iconTheme != .custom { setIconTheme(icons) }
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        guard prefs.value.appearance != appearance else { return }
+        prefs.value.appearance = appearance
+        ThemeManager.apply(theme: prefs.value.theme, appearance: appearance)
+    }
 
     func setIconTheme(_ theme: IconThemeID) {
         prefs.value.iconTheme = theme
