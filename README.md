@@ -23,6 +23,11 @@ File Explorer — written in **Swift / SwiftUI / AppKit** with no web runtime an
   (ZIP legacy + AES, 7z AES-256 including hidden file names, RAR 5 AES-256 including hidden file names).
   Extract everything, or copy selected items out and paste them into a folder. See
   [ARCHIVE_NOTES.md](ARCHIVE_NOTES.md) for format coverage and limits.
+- **Replace Finder** — on first run (and later under File Explorer › Replace Finder…) choose to send other
+  apps' "Show in Finder" and opened folders here, start at login and stay ready in the background, index
+  the home folder for instant search, and optionally quit Finder while the app runs. Every choice is
+  opt-in and reversible. See [FINDER_REPLACEMENT_NOTES.md](FINDER_REPLACEMENT_NOTES.md) for what macOS
+  does and does not allow.
 - **Compress in place** — the macOS counterpart of NTFS compression (what `afsctool` and
   `ditto --hfsCompression` do), built into the app. Files keep their names and open in every app; the file
   system stores them compressed. Works on files and whole folders, and can be undone with
@@ -42,6 +47,7 @@ Requirements: macOS 13+, Xcode command line tools (Swift 5.9+).
 swift build -c release          # binary only
 swift test                      # unit tests (archive engine, in-place compression round trips)
 scripts/build-app.sh            # universal "File Explorer.app" + zip in dist/ (ad-hoc signed)
+scripts/build-dmg.sh            # installer disk image in dist/ (app + Applications shortcut)
 ```
 
 For a Developer-ID signed, notarized build copy `.env.signing.example` to `.env.signing`, then run

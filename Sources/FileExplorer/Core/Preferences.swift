@@ -185,6 +185,14 @@ struct Prefs: Codable, Equatable {
     var recents: [String] = []
     var restoreSession: Bool = true
     var lastSession: SavedSession? = nil
+    /// The first-run "Replace Finder" panel has been answered (applied or declined).
+    var setupShown = false
+    /// Stay running with no windows open (and start hidden at login), so the app is always ready.
+    var keepRunningInBackground = false
+    /// Quit Finder when this app starts; it is started again when this app quits.
+    var quitFinderWhileRunning = false
+    /// Keep an in-memory index of file names in the home folder for instant search.
+    var indexingEnabled = false
 
     static let previewRange: ClosedRange<Double> = 220...720
     static let sidebarRange: ClosedRange<Double> = 160...520
@@ -217,6 +225,10 @@ struct Prefs: Codable, Equatable {
         recents = try c.decodeIfPresent([String].self, forKey: .recents) ?? d.recents
         restoreSession = try c.decodeIfPresent(Bool.self, forKey: .restoreSession) ?? d.restoreSession
         lastSession = try c.decodeIfPresent(SavedSession.self, forKey: .lastSession) ?? d.lastSession
+        setupShown = try c.decodeIfPresent(Bool.self, forKey: .setupShown) ?? d.setupShown
+        keepRunningInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? d.keepRunningInBackground
+        quitFinderWhileRunning = try c.decodeIfPresent(Bool.self, forKey: .quitFinderWhileRunning) ?? d.quitFinderWhileRunning
+        indexingEnabled = try c.decodeIfPresent(Bool.self, forKey: .indexingEnabled) ?? d.indexingEnabled
     }
 }
 

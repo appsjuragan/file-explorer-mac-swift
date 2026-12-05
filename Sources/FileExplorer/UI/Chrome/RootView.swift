@@ -5,6 +5,7 @@ struct RootView: View {
     @StateObject private var model = ExplorerModel()
     @ObservedObject private var updates = UpdateController.shared
     @State private var fullScreen = false
+    @Environment(\.openWindow) private var openWindow
     /// Pane widths while a divider is being dragged. Kept local so a drag re-lays out this
     /// view only; the shared preference (which redraws every window) is written once, on release.
     @State private var draggedSidebarWidth: Double?
@@ -74,10 +75,14 @@ struct RootView: View {
         .sheet(item: $model.pendingCompression) { CompressionDialog(model: model, pending: $0) }
         .sheet(item: $model.propertiesTarget) { PropertiesSheet(model: model, path: $0.id) }
         .sheet(item: $model.passwordRequest) { ArchivePasswordSheet(model: model, request: $0) }
+        .sheet(isPresented: $model.isSetupPresented) { FinderReplacementSheet(model: model) }
         .focusedSceneObject(model)
         .environment(\.theme, theme)
         .tint(theme.accent)
-        .onAppear { model.start() }
+        .onAppear {
+            WindowRegistry.shared.openWindow = { openWindow(id: "main") }
+            model.start()
+        }
         .onChange(of: theme.isTranslucent) { _ in syncWindowAppearance(model.window) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
             if (note.object as? NSWindow) === model.window { fullScreen = true }

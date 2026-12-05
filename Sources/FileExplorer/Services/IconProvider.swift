@@ -82,6 +82,13 @@ final class IconProvider {
         }
     }
 
+    /// Drops what can be rebuilt on demand (thumbnails, list bitmaps). Called when the app
+    /// goes idle in the background and when macOS reports memory pressure.
+    func releaseMemory() {
+        thumbnails.removeAllObjects()
+        listBitmaps.removeAllObjects()
+    }
+
     func reloadTheme() {
         typeIcons.removeAllObjects()
         pathIcons.removeAllObjects()

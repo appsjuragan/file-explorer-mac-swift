@@ -12,8 +12,15 @@ enum SystemActions {
         NSWorkspace.shared.open(URL(fileURLWithPath: path)) ? nil : "Couldn't open \"\(PathUtils.basename(path))\"."
     }
 
+    /// "Show in Finder". When this app is the default file viewer, the usual request would
+    /// come straight back to it, so the item's folder is opened in Finder explicitly instead.
     static func reveal(_ path: String) {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        let url = URL(fileURLWithPath: path)
+        guard FinderReplacement.isDefaultFileViewer else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        FinderReplacement.openInFinder(url.deletingLastPathComponent())
     }
 
     static func openInTerminal(_ directory: String) {

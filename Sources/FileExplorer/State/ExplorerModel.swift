@@ -103,6 +103,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var pendingTransfer: PendingTransfer?
     @Published var propertiesTarget: PropertiesTarget?
     @Published var passwordRequest: ArchivePasswordRequest?
+    @Published var isSetupPresented = false
     private var activeArchiveCancellation: ArchiveCancellation?
     @Published private(set) var operation: OpProgress?
     private var activeOperationHandle: ProcessHandle?
@@ -343,9 +344,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
         var startPath = currentPath
         if let env = ProcessInfo.processInfo.environment["FE_START_DIR"], fs.isDirectory(env) { startPath = env }
         let pending = WindowRegistry.shared.takePending()
-        if let first = pending.first { startPath = first }
-        navigate(to: startPath, replace: true)
-        pending.dropFirst().forEach { newTab(path: $0) }
+        if let first = pending.first { startPath = first.folder }
+        navigate(to: startPath, replace: true, select: pending.first?.selecting)
+        pending.dropFirst().forEach { newTab(path: $0.folder, select: $0.selecting) }
+        offerSetupOnFirstRun()
 
         for path in treeExpandedPaths {
             loadTreeChildren(for: path)
@@ -650,11 +652,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     // MARK: - Tabs
 
-    func newTab(path: String? = nil) {
+    /// `select` highlights an item of the folder once it has loaded ("Show in Finder" requests).
+    func newTab(path: String? = nil, select: String? = nil) {
         let tab = Tab(path: path ?? PathUtils.home)
         tabs.append(tab)
         activeTabID = tab.id
-        show(tab.path)
+        show(tab.path, select: select)
         scheduleSessionSave()
     }
 
@@ -1026,6 +1029,40 @@ final class ExplorerModel: ObservableObject, Identifiable {
         refresh()
     }
 
+    // MARK: - Replacing Finder (first-run panel and its settings)
+
+    /// Offered once, in the first window of the first launch.
+    private static var setupWasOffered = false
+
+    private func offerSetupOnFirstRun() {
+        guard !prefs.value.setupShown, !Self.setupWasOffered else { return }
+        Self.setupWasOffered = true
+        isSetupPresented = true
+    }
+
+    /// "Not now": the panel stays reachable from the app menu and is not shown again by itself.
+    func declineSetup() {
+        prefs.value.setupShown = true
+        isSetupPresented = false
+    }
+
+    /// Stores the choices made in the panel and puts them into effect.
+    func applyServiceSettings(keepRunningInBackground: Bool, quitFinderWhileRunning: Bool, indexingEnabled: Bool) {
+        let wasQuittingFinder = prefs.value.quitFinderWhileRunning
+        prefs.value.setupShown = true
+        prefs.value.keepRunningInBackground = keepRunningInBackground
+        prefs.value.quitFinderWhileRunning = quitFinderWhileRunning
+        prefs.value.indexingEnabled = indexingEnabled
+        prefs.flush()
+
+        if quitFinderWhileRunning {
+            FinderReplacement.quitFinder()
+        } else if wasQuittingFinder {
+            FinderReplacement.relaunchFinder()
+        }
+        NameIndex.shared.setEnabled(indexingEnabled, root: homeDir)
+    }
+
     // MARK: - In-place (transparent) compression
 
     /// Stores the selected files compressed on disk; they stay usable by every app.
@@ -1301,12 +1338,36 @@ final class ExplorerModel: ObservableObject, Identifiable {
             }
             return
         }
+        let fs = fs
+        // The name index holds no hidden items, so it only answers when they are not shown.
+        let mayUseIndex = !showHidden
         searchTask = Task { [weak self] in
-            let results = await FileIndexWorker.shared.search(root: root, query: query)
-            let loaded = Loaded.make(results, settings)
+            var indexed: [FileItem]?
+            if mayUseIndex { indexed = await Self.indexedSearch(root: root, query: query, fs: fs) }
+            let results: [FileItem]
+            if let indexed {
+                results = indexed
+            } else {
+                results = await FileIndexWorker.shared.search(root: root, query: query)
+            }
             guard let self, !Task.isCancelled else { return }
-            self.apply(loaded)
+            self.apply(Loaded.make(results, settings))
+
+            // The index is refreshed only when someone searches. If it was missing or had aged,
+            // the answer above is shown at once and replaced when the rebuild is done.
+            guard mayUseIndex, await NameIndex.shared.rebuildIfStale(), !Task.isCancelled else { return }
+            guard let refreshed = await Self.indexedSearch(root: root, query: query, fs: fs), !Task.isCancelled else { return }
+            self.apply(Loaded.make(refreshed, settings))
         }
+    }
+
+    /// `nil` when the index cannot answer for this folder or query.
+    private static func indexedSearch(root: String, query: String, fs: FileSystemService) async -> [FileItem]? {
+        await Task.detached(priority: .userInitiated) { () -> [FileItem]? in
+            guard let paths = NameIndex.shared.search(query, under: root) else { return nil }
+            // One stat per hit: items deleted since the index was built drop out here.
+            return paths.compactMap { try? fs.fileItem(at: $0) }
+        }.value
     }
 
     func cancelSearch(reload: Bool) {
@@ -1605,7 +1666,17 @@ final class WindowRegistry {
     private struct Box { weak var model: ExplorerModel? }
     private var boxes: [Box] = []
     private weak var active: ExplorerModel?
-    private var pending: [String] = []
+    private var pending: [OpenTarget] = []
+
+    /// A folder to show, and optionally the item in it to select.
+    struct OpenTarget {
+        let folder: String
+        let selecting: String?
+    }
+
+    /// Opens a new window; set by the first window that appears. Needed when the app stays
+    /// running with no windows and another app asks it to show a folder.
+    var openWindow: (() -> Void)?
 
     func register(_ model: ExplorerModel) {
         boxes.removeAll { $0.model == nil }
@@ -1619,7 +1690,7 @@ final class WindowRegistry {
         boxes.compactMap(\.model).forEach { $0.saveSession() }
     }
 
-    func takePending() -> [String] {
+    func takePending() -> [OpenTarget] {
         defer { pending = [] }
         return pending
     }
@@ -1627,15 +1698,23 @@ final class WindowRegistry {
     /// Opens each path in a new tab (a file opens its folder). Before any window exists,
     /// the first window picks them up in `start()`.
     func open(_ paths: [String]) {
-        let folders = paths.map { path -> String in
+        let targets = paths.map { path -> OpenTarget in
             var isDir: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
-            // Archives open like folders; any other file opens the folder that holds it.
-            if exists && !isDir.boolValue && ArchiveService.isArchiveName(PathUtils.basename(path)) { return path }
-            return exists && !isDir.boolValue ? PathUtils.parent(path) : path
+            let isFile = exists && !isDir.boolValue
+            // Archives open like folders; any other file opens the folder that holds it, with
+            // the file selected (this is how "Show in Finder" from another app arrives).
+            if isFile && !ArchiveService.isArchiveName(PathUtils.basename(path)) {
+                return OpenTarget(folder: PathUtils.parent(path), selecting: path)
+            }
+            return OpenTarget(folder: path, selecting: nil)
         }
-        guard let target = active ?? boxes.compactMap(\.model).last else { pending += folders; return }
-        folders.forEach { target.newTab(path: $0) }
+        guard let target = active ?? boxes.compactMap(\.model).last else {
+            pending += targets
+            openWindow?()
+            return
+        }
+        targets.forEach { target.newTab(path: $0.folder, select: $0.selecting) }
         target.window?.makeKeyAndOrderFront(nil)
     }
 }

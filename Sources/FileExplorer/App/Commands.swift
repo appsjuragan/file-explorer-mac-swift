@@ -116,6 +116,7 @@ struct ExplorerCommands: Commands {
 
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { UpdateController.shared.check(manual: true) }
+            Button("Replace Finder…") { model?.isSetupPresented = true }.disabled(model == nil)
         }
     }
 
