@@ -4,6 +4,14 @@ import Foundation
 enum ArchiveKind: String, Sendable {
     case zip, tar, tarGz, sevenZip, iso, rar
 
+    /// Plain containers (TAR, ISO) store entries as they are; the others compress them.
+    var compressesEntries: Bool {
+        switch self {
+        case .zip, .tarGz, .sevenZip, .rar: return true
+        case .tar, .iso: return false
+        }
+    }
+
     var displayName: String {
         switch self {
         case .zip: return "ZIP"

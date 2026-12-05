@@ -5,7 +5,9 @@ import Foundation
 struct FileSystemService: Sendable {
     private static let itemKeys: [URLResourceKey] = [
         .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey,
-        .contentModificationDateKey, .creationDateKey, .isHiddenKey
+        .contentModificationDateKey, .creationDateKey, .isHiddenKey,
+        // Fetched in the same bulk call as the rest; lets most files skip the compression check.
+        .mayHaveExtendedAttributesKey
     ]
     /// Built once: `resourceValues(forKeys:)` takes a Set, and rebuilding it per entry
     /// was a measurable share of listing time in large folders.
@@ -22,15 +24,18 @@ struct FileSystemService: Sendable {
 
     func readDirectory(_ path: String) throws -> [FileItem] {
         do {
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
             let urls = try fm.contentsOfDirectory(
-                at: URL(fileURLWithPath: path, isDirectory: true),
+                at: directory,
                 includingPropertiesForKeys: Self.itemKeys,
                 options: []
             )
+            // Asked once per folder: volumes that cannot hold compressed files cost nothing extra.
+            let detectsStorage = Self.volumeSupportsCompression(directory)
             var items: [FileItem] = []
             items.reserveCapacity(urls.count)
             // An entry we can't stat (permission, race with deletion) is skipped, not fatal.
-            for url in urls { if let item = try? makeItem(url) { items.append(item) } }
+            for url in urls { if let item = try? makeItem(url, detectsStorage: detectsStorage) { items.append(item) } }
             return items
         } catch {
             throw FileOpError(wrapping: error)
@@ -41,7 +46,7 @@ struct FileSystemService: Sendable {
         do { return try makeItem(URL(fileURLWithPath: path)) } catch { throw FileOpError(wrapping: error) }
     }
 
-    func makeItem(_ url: URL) throws -> FileItem {
+    func makeItem(_ url: URL, detectsStorage: Bool = true) throws -> FileItem {
         let values = try url.resourceValues(forKeys: Self.itemKeySet)
         let isLink = values.isSymbolicLink ?? false
         var isDirectory = values.isDirectory ?? false
@@ -63,8 +68,27 @@ struct FileSystemService: Sendable {
             created: values.creationDate?.timeIntervalSince1970 ?? modified,
             ext: ext,
             isHidden: name.hasPrefix(".") || (values.isHidden ?? false),
-            kind: FileKinds.classify(isDirectory: isDirectory, ext: ext, name: name)
+            kind: FileKinds.classify(isDirectory: isDirectory, ext: ext, name: name),
+            storage: detectsStorage
+                ? Self.storage(of: url, isDirectory: isDirectory, isLink: isLink,
+                               mayHaveAttributes: values.mayHaveExtendedAttributes)
+                : .plain
         )
+    }
+
+    private static func volumeSupportsCompression(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.volumeSupportsCompressionKey]))?.volumeSupportsCompression ?? false
+    }
+
+    /// Transparent compression state: one system call, and none at all for the many files
+    /// without extended attributes (a compressed file or a marked folder always has one).
+    private static func storage(of url: URL, isDirectory: Bool, isLink: Bool, mayHaveAttributes: Bool?) -> ItemStorage {
+        guard !isLink, mayHaveAttributes != false else { return .plain }
+        let isCompressed = url.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            return isDirectory ? TransparentCompression.isMarkedFolder(path) : TransparentCompression.isCompressedFile(path)
+        }
+        return isCompressed ? .compressed : .plain
     }
 
     // MARK: - Locations

@@ -48,6 +48,22 @@ private class ItemCell: NSTableCellView {
 private final class NameCell: ItemCell {
     static let id = NSUserInterfaceItemIdentifier("fe.cell.name")
 
+    /// Storage color of the name (compressed, compressed and encrypted); `nil` is the normal label color.
+    var nameColor: NSColor? {
+        didSet { applyNameColor() }
+    }
+
+    /// A selected row of the standard theme has an accent background, where only the
+    /// system's selected-text color stays readable.
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyNameColor() }
+    }
+
+    private func applyNameColor() {
+        let isOnAccent = backgroundStyle == .emphasized
+        textField?.textColor = isOnAccent ? .alternateSelectedControlTextColor : (nameColor ?? .labelColor)
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         let icon = NSImageView()
@@ -382,6 +398,7 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
                 cell.item = item
                 cell.imageView?.image = IconProvider.shared.listIcon(for: item)
                 cell.textField?.stringValue = item.name
+                cell.nameColor = item.storage.nameColor
                 FileTooltipHelper.prefetch(for: item)
                 let alpha: CGFloat = item.isHidden ? 0.55 : 1
                 cell.textField?.alphaValue = alpha

@@ -332,6 +332,18 @@ struct ContextMenuBuilder {
         menu.addItem(.separator())
 
         menu.addItem(ClosureMenuItem("Compress…", symbol: "doc.zipper") { model.compressSelection() })
+        menu.addItem(ClosureMenuItem("Compress in place", symbol: "arrow.down.right.and.arrow.up.left") {
+            model.compressSelectionInPlace()
+        })
+        let canDecompress = selection.contains { selectedPath in
+            guard let selected = model.item(at: selectedPath) else { return false }
+            return selected.storage == .compressed || selected.opensAsFolder
+        }
+        if canDecompress {
+            menu.addItem(ClosureMenuItem("Decompress in place", symbol: "arrow.up.left.and.arrow.down.right") {
+                model.decompressSelectionInPlace()
+            })
+        }
         if isArchive {
             menu.addItem(ClosureMenuItem("Extract All…", symbol: "arrow.up.bin") { model.extractSelection() })
             menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })

@@ -23,6 +23,11 @@ File Explorer — written in **Swift / SwiftUI / AppKit** with no web runtime an
   (ZIP legacy + AES, 7z AES-256 including hidden file names, RAR 5 AES-256 including hidden file names).
   Extract everything, or copy selected items out and paste them into a folder. See
   [ARCHIVE_NOTES.md](ARCHIVE_NOTES.md) for format coverage and limits.
+- **Compress in place** — the macOS counterpart of NTFS compression (what `afsctool` and
+  `ditto --hfsCompression` do), built into the app. Files keep their names and open in every app; the file
+  system stores them compressed. Works on files and whole folders, and can be undone with
+  **Decompress in place**. As in Windows Explorer, compressed items are listed in navy and compressed,
+  password-protected archive entries in teal. See [COMPRESSION_NOTES.md](COMPRESSION_NOTES.md).
 - **Context menu** with the icon row (Cut, Copy, Paste, Rename, Delete), Open with, Compress / Extract, Share,
   Copy as path, Open in Terminal, pin to Quick access.
 - **Drag & drop** between windows, tabs, Finder and the navigation pane (⌥ = copy; same volume = move).
@@ -35,7 +40,7 @@ Requirements: macOS 13+, Xcode command line tools (Swift 5.9+).
 
 ```sh
 swift build -c release          # binary only
-swift test                      # unit tests (archive engine against real ZIP/7z/RAR/TAR/ISO files)
+swift test                      # unit tests (archive engine, in-place compression round trips)
 scripts/build-app.sh            # universal "File Explorer.app" + zip in dist/ (ad-hoc signed)
 ```
 

@@ -158,19 +158,24 @@ final class ArchiveService: @unchecked Sendable {
         guard let nodes = session.index.children(of: location.innerPath) else {
             throw ArchiveError(code: .io, message: "This folder doesn't exist in the archive.")
         }
-        return nodes.map { Self.makeItem($0, archivePath: location.archivePath) }
+        let compresses = session.reader.kind.compressesEntries
+        return nodes.map { Self.makeItem($0, archivePath: location.archivePath, compressesEntries: compresses) }
     }
 
     func item(at location: ArchiveLocation) -> FileItem? {
         guard let session = try? openSession(for: location.archivePath, password: nil),
               let node = session.index.node(at: location.innerPath) else { return nil }
-        return Self.makeItem(node, archivePath: location.archivePath)
+        return Self.makeItem(node, archivePath: location.archivePath,
+                             compressesEntries: session.reader.kind.compressesEntries)
     }
 
     func search(_ location: ArchiveLocation, query: String, limit: Int = 500) -> [FileItem] {
         guard let session = try? openSession(for: location.archivePath, password: nil) else { return [] }
         return session.index.search(under: location.innerPath, query: query, limit: limit)
-            .map { Self.makeItem($0, archivePath: location.archivePath) }
+            .map {
+                Self.makeItem($0, archivePath: location.archivePath,
+                              compressesEntries: session.reader.kind.compressesEntries)
+            }
     }
 
     func totals(_ location: ArchiveLocation) -> FolderSize? {
@@ -189,13 +194,20 @@ final class ArchiveService: @unchecked Sendable {
         }
     }
 
-    private static func makeItem(_ node: ArchiveNode, archivePath: String) -> FileItem {
+    private static func makeItem(_ node: ArchiveNode, archivePath: String, compressesEntries: Bool) -> FileItem {
         let ext = node.isDirectory ? "" : (node.name as NSString).pathExtension.lowercased()
         // Folders inside an archive are always browsable, even when named like an app bundle.
         let kind: FileKind = node.isDirectory ? .folder : FileKinds.classify(isDirectory: false, ext: ext, name: node.name)
         return FileItem(name: node.name, path: archivePath + "/" + node.path, isDirectory: node.isDirectory,
                         isSymbolicLink: false, size: node.size, modified: node.modified, created: node.modified,
-                        ext: ext, isHidden: node.name.hasPrefix("."), kind: kind)
+                        ext: ext, isHidden: node.name.hasPrefix("."), kind: kind,
+                        storage: storage(of: node, compressesEntries: compressesEntries))
+    }
+
+    private static func storage(of node: ArchiveNode, compressesEntries: Bool) -> ItemStorage {
+        guard !node.isDirectory else { return .plain }
+        if node.isEncrypted { return .compressedEncrypted }
+        return compressesEntries ? .compressed : .plain
     }
 
     // MARK: - Reading content

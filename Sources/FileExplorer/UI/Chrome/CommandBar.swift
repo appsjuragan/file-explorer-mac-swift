@@ -192,6 +192,8 @@ struct CommandBar: View {
             Button("Invert selection") { model.invertSelection() }
             Divider()
             Button("Compress…") { model.compressSelection() }.disabled(!hasSelection || model.isInArchive)
+            Button("Compress in place") { model.compressSelectionInPlace() }.disabled(!hasSelection || !canModify)
+            Button("Decompress in place") { model.decompressSelectionInPlace() }.disabled(!hasSelection || !canModify)
             Button(model.isInArchive ? "Extract…" : "Extract all") { model.extractSelection() }.disabled(!canExtract)
             Divider()
             Button("Open in Terminal") { model.openTerminal() }.disabled(!canModify)

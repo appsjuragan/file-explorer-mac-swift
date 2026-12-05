@@ -360,6 +360,26 @@ extension NSColor {
     }
 }
 
+// MARK: - Storage colors
+
+extension ItemStorage {
+    /// Name color in the file lists; `nil` keeps the normal label color.
+    var nameColor: NSColor? {
+        switch self {
+        case .plain: return nil
+        case .compressed: return StorageColors.compressed
+        case .compressedEncrypted: return StorageColors.compressedEncrypted
+        }
+    }
+}
+
+/// Navy and teal on light backgrounds. Dark mode uses lighter tints of the same hues,
+/// because navy on a dark list cannot be read. Built once and shared by every cell.
+private enum StorageColors {
+    static let compressed = NSColor.themed(light: 0x000080, dark: 0x8EB0FF)
+    static let compressedEncrypted = NSColor.themed(light: 0x008080, dark: 0x4FD1C5)
+}
+
 // MARK: - SwiftUI plumbing
 
 private struct ThemeStyleKey: EnvironmentKey {

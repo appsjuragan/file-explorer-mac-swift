@@ -55,6 +55,16 @@ enum SystemActions {
         return url.path
     }
 
+    /// App-modal confirmation; true when the user chose the action.
+    static func confirm(title: String, message: String, actionTitle: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: actionTitle)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     static func openWeb(_ url: URL) { NSWorkspace.shared.open(url) }
 
     static func openFullDiskAccessSettings() {

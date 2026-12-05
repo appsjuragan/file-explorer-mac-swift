@@ -23,6 +23,8 @@ struct FileItem: Identifiable, Hashable {
     let ext: String
     let isHidden: Bool
     let kind: FileKind
+    /// How the bytes are stored; drives the Windows-style name colors.
+    var storage: ItemStorage = .plain
 
     var id: String { path }
 
@@ -198,7 +200,7 @@ struct PendingCompression: Identifiable {
 }
 
 enum OpKind: String {
-    case copy, move, download, compress, extract
+    case copy, move, download, compress, extract, decompress
 
     var verb: String {
         switch self {
@@ -207,8 +209,19 @@ enum OpKind: String {
         case .download: return "Downloading"
         case .compress: return "Compressing"
         case .extract: return "Extracting"
+        case .decompress: return "Decompressing"
         }
     }
+}
+
+/// How an item's bytes are stored. Like Windows Explorer, the file lists show compressed
+/// items in one color and compressed, password-protected items in another.
+enum ItemStorage: UInt8, Hashable, Sendable {
+    case plain
+    /// Stored compressed: transparently by the file system, or as an entry of a compressing archive.
+    case compressed
+    /// An archive entry that is compressed and password-protected.
+    case compressedEncrypted
 }
 
 struct OpProgress: Equatable {

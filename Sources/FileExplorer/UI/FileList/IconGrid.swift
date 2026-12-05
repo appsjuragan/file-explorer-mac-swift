@@ -147,6 +147,7 @@ final class GridCell: NSCollectionViewItem {
         currentItem = item
         let alpha: CGFloat = item.isHidden ? 0.55 : 1
         nameField.stringValue = item.name
+        nameField.textColor = item.storage.nameColor ?? .labelColor
         nameField.alphaValue = alpha
         nameField.alignment = style.layout == .vertical ? .center : .left
         nameField.maximumNumberOfLines = style.layout == .vertical ? 3 : 1

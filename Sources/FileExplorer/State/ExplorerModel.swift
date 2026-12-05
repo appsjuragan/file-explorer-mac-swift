@@ -1026,6 +1026,76 @@ final class ExplorerModel: ObservableObject, Identifiable {
         refresh()
     }
 
+    // MARK: - In-place (transparent) compression
+
+    /// Stores the selected files compressed on disk; they stay usable by every app.
+    func compressSelectionInPlace() { confirmStorageChange(.compress) }
+
+    /// Stores the selected files uncompressed again.
+    func decompressSelectionInPlace() { confirmStorageChange(.decompress) }
+
+    private func confirmStorageChange(_ action: TransparentCompression.Action) {
+        let items = selectedItems
+        guard canModifyContents, operation == nil, !items.isEmpty else { return }
+        let subject = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) items"
+        let confirmed: Bool
+        switch action {
+        case .compress:
+            confirmed = SystemActions.confirm(
+                title: "Compress \(subject) in place?",
+                message: "Files keep their names and open in every app as before; they only take less space on disk. "
+                    + "Each file is replaced only after its compressed copy has been read back and matched against "
+                    + "the original. Folders are compressed with everything inside them.",
+                actionTitle: "Compress")
+        case .decompress:
+            confirmed = SystemActions.confirm(
+                title: "Decompress \(subject)?",
+                message: "The files are stored uncompressed again and take their full size on disk.",
+                actionTitle: "Decompress")
+        }
+        if confirmed { runStorageChange(action, paths: items.map(\.path)) }
+    }
+
+    private func runStorageChange(_ action: TransparentCompression.Action, paths: [String]) {
+        guard operation == nil else { return }
+        let cancellation = ArchiveCancellation()
+        activeArchiveCancellation = cancellation
+        operation = OpProgress(op: action == .compress ? .compress : .decompress, done: 0, total: 1, name: "")
+        let sink = progressSink()
+        Task { [weak self] in
+            let summary = await Task.detached(priority: .userInitiated) {
+                TransparentCompression.run(action, roots: paths, cancellation: cancellation, progress: sink)
+            }.value
+            guard let self else { return }
+            if self.activeArchiveCancellation === cancellation { self.activeArchiveCancellation = nil }
+            // After a cancel the progress card is already gone (and may belong to a newer operation).
+            if !summary.wasCancelled { self.operation = nil }
+            self.flash(Self.storageChangeMessage(summary, action: action))
+            for path in paths { FileIndexWorker.shared.invalidateFolderStats(for: path) }
+            self.refresh()
+        }
+    }
+
+    private static func storageChangeMessage(_ summary: TransparentCompression.Summary,
+                                             action: TransparentCompression.Action) -> String {
+        var parts: [String] = []
+        if summary.wasCancelled { parts.append("Stopped.") }
+        let files = "\(summary.changed) file\(summary.changed == 1 ? "" : "s")"
+        switch action {
+        case .compress where summary.changed > 0:
+            parts.append("Compressed \(files), saved \(Formatting.bytes(summary.bytesSaved)).")
+        case .compress:
+            parts.append("Compressed \(files).")
+        case .decompress:
+            parts.append("Decompressed \(files).")
+        }
+        if summary.skipped > 0 { parts.append("\(summary.skipped) left as is.") }
+        if summary.failed > 0 {
+            parts.append("\(summary.failed) failed" + (summary.firstFailure.map { " (\($0))" } ?? "") + ".")
+        }
+        return parts.joined(separator: " ")
+    }
+
     func compressSelection() {
         let paths = Array(selection)
         guard !paths.isEmpty, !isHome else { return }

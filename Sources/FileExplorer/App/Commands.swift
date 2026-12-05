@@ -20,6 +20,8 @@ struct ExplorerCommands: Commands {
             Button("Open in Terminal") { model?.openTerminal() }.keyboardShortcut("t", modifiers: [.command, .option]).disabled(!canModify)
             Button(model?.isInArchive == true ? "Extract…" : "Extract All") { model?.extractSelection() }
                 .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(!inFolder)
+            Button("Compress in Place") { model?.compressSelectionInPlace() }.disabled(!hasSelection || !canModify)
+            Button("Decompress in Place") { model?.decompressSelectionInPlace() }.disabled(!hasSelection || !canModify)
             Divider()
             Button("Properties") { model?.showProperties() }.keyboardShortcut("i").disabled(model == nil)
             Divider()
