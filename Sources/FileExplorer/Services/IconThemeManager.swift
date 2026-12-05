@@ -64,9 +64,9 @@ final class IconThemeManager: ObservableObject {
     func fileIcon(forExtension rawExt: String, kind: FileKind) -> NSImage {
         let ext = rawExt.lowercased()
         if !ext.isEmpty, let custom = customIcon(named: ext) { return custom }
-        if let custom = customIcon(named: kindName(for: ext, kind: kind)) { return custom }
-
         let iconKey = kindName(for: ext, kind: kind)
+        if let custom = customIcon(named: iconKey) { return custom }
+
         return svgImage(named: iconKey) {
             svgForKind(iconKey)
         }
@@ -136,16 +136,30 @@ final class IconThemeManager: ObservableObject {
         return image
     }
 
+    /// Custom icons come from a user-chosen folder, so they are untrusted input: the name
+    /// must be a plain file name (it can be a file's extension) and the file a small regular file.
+    private static let maxCustomIconBytes = 1 * 1024 * 1024
+
     private func customIcon(named name: String) -> NSImage? {
         guard currentTheme == .custom, let path = customThemePath, !path.isEmpty else { return nil }
+        guard Self.isPlainFileName(name) else { return nil }
         let fileURL = URL(fileURLWithPath: path).appendingPathComponent("\(name).svg")
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         let cacheKey = "custom:\(fileURL.path)" as NSString
         if let hit = imageCache.object(forKey: cacheKey) { return hit }
-        guard let data = try? Data(contentsOf: fileURL), let image = NSImage(data: data) else { return nil }
+
+        // A link may point at an icon elsewhere, but never at a device or pipe (which would block).
+        let target = fileURL.resolvingSymlinksInPath()
+        guard let values = try? target.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize, size > 0, size <= Self.maxCustomIconBytes,
+              let data = try? Data(contentsOf: target), let image = NSImage(data: data) else { return nil }
         image.size = CGSize(width: 48, height: 48)
         imageCache.setObject(image, forKey: cacheKey)
         return image
+    }
+
+    private static func isPlainFileName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
     }
 
     private var themeSVGs: ThemeSVGSet {

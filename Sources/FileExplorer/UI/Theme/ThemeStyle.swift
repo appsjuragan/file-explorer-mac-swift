@@ -3,64 +3,128 @@ import SwiftUI
 
 /// Visual tokens for one window theme. Views read these instead of hard-coding colors and
 /// corner radii, so adding a theme means adding one `ThemeStyle` value below.
-struct ThemeStyle {
+///
+/// A style is fully determined by its `id` (theme + glass level), so equality is an identity
+/// check. That keeps SwiftUI from re-rendering every `@Environment(\.theme)` reader when the
+/// same style is handed down again. Resolved styles are cached by `ThemeManager`.
+struct ThemeStyle: Equatable {
+    /// How much of the chrome lets the desktop show through.
+    enum GlassLevel: Hashable {
+        case off
+        case titleBarOnly
+        case low
+        case medium
+        case high
+    }
+
+    struct ID: Hashable {
+        let theme: AppThemeID
+        let glass: GlassLevel
+    }
+
     /// Vertical two-stop fill; a flat color is the same stop twice.
     struct Fill {
         let top: Color
         let bottom: Color
+        /// Built once per fill instead of on every view update.
+        let gradient: LinearGradient
 
         init(_ color: Color) {
-            top = color
-            bottom = color
+            self.init(top: color, bottom: color)
         }
 
         init(top: Color, bottom: Color) {
             self.top = top
             self.bottom = bottom
+            gradient = LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
         }
 
-        var gradient: LinearGradient {
-            LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+        func opacity(_ factor: Double) -> Fill {
+            Fill(top: top.opacity(factor), bottom: bottom.opacity(factor))
         }
     }
 
+    private(set) var id: ID
+
     // Chrome
-    let accentColor: NSColor
-    let titleBar: Fill
+    private(set) var accentColor: NSColor
+    private(set) var titleBar: Fill
     /// Blurs the desktop behind the tab strip (Aero glass, Mica).
-    let titleBarGlass: Bool
+    private(set) var titleBarGlass: Bool
+    /// Extends behind-window glass across the toolbar, panes, and status bar (Windows 7 Aero / Transparency levels).
+    private(set) var chromeGlass: Bool
+    /// Subtle top specular highlight on the Aero glass title bar.
+    private(set) var titleBarSheen: Bool
+    private(set) var glassMaterial: NSVisualEffectView.Material
     /// Text on the title bar; `nil` keeps the system label color.
-    let titleBarText: Color?
-    let activeTab: Color
-    let toolbar: Fill
-    let content: Color
-    let sidebar: Color
-    let statusBar: Fill
-    let field: Color
-    let border: Color
+    private(set) var titleBarText: Color?
+    private(set) var activeTab: Color
+    private(set) var toolbar: Fill
+    private(set) var content: Color
+    private(set) var sidebar: Color
+    private(set) var statusBar: Fill
+    private(set) var field: Color
+    private(set) var border: Color
+
+    var isTranslucent: Bool { titleBarGlass || chromeGlass }
 
     // Shapes
-    let controlRadius: CGFloat
-    let tabRadius: CGFloat
-    let fieldRadius: CGFloat
-    let itemRadius: CGFloat
+    private(set) var controlRadius: CGFloat
+    private(set) var tabRadius: CGFloat
+    private(set) var fieldRadius: CGFloat
+    private(set) var itemRadius: CGFloat
 
     // File list selection (AppKit)
-    let selectionFill: NSColor
-    let selectionBorder: NSColor?
+    private(set) var selectionFill: NSColor
+    private(set) var selectionBorder: NSColor?
     /// `true` leaves the Details table's selection to AppKit, exactly as before themes existed.
-    let usesSystemListSelection: Bool
+    private(set) var usesSystemListSelection: Bool
 
     var accent: Color { Color(nsColor: accentColor) }
 
     /// Small radii shrink with the theme (square on Windows 10) but never grow past the design.
     func capped(_ radius: CGFloat) -> CGFloat { min(radius, controlRadius) }
+
+    static func == (lhs: ThemeStyle, rhs: ThemeStyle) -> Bool { lhs.id == rhs.id }
 }
 
 // MARK: - Theme definitions
 
 extension ThemeStyle {
-    static func style(for theme: AppThemeID) -> ThemeStyle {
+    /// Opacity of each chrome surface when glass spans the whole window.
+    private struct ChromeOpacity {
+        let titleBar: Double
+        let toolbar: Double
+        let activeTab: Double
+        let sidebar: Double
+        let statusBar: Double
+        let content: Double
+        let field: Double
+
+        static let low = ChromeOpacity(titleBar: 0.64, toolbar: 0.88, activeTab: 0.92, sidebar: 0.88,
+                                       statusBar: 0.86, content: 0.96, field: 0.96)
+        static let medium = ChromeOpacity(titleBar: 0.48, toolbar: 0.80, activeTab: 0.86, sidebar: 0.78,
+                                          statusBar: 0.76, content: 0.92, field: 0.94)
+        static let high = ChromeOpacity(titleBar: 0.30, toolbar: 0.62, activeTab: 0.72, sidebar: 0.60,
+                                        statusBar: 0.58, content: 0.80, field: 0.86)
+    }
+
+    /// The standard theme has clear bars, so its glass tint is a fraction of the window color.
+    private static let standardBarTintFactor = 0.45
+    private static let titleBarOnlyOpacity = 0.65
+
+    /// Builds the style for a theme and transparency choice. Views should not call this per
+    /// update; `ThemeManager.resolvedStyle(for:transparency:)` returns the cached value.
+    static func style(for theme: AppThemeID, transparency: AppTransparency = .automatic) -> ThemeStyle {
+        let glass = effectiveGlassLevel(for: theme, transparency: transparency)
+        return baseStyle(for: theme).applying(glass)
+    }
+
+    static func styleID(for theme: AppThemeID, transparency: AppTransparency) -> ID {
+        ID(theme: theme, glass: effectiveGlassLevel(for: theme, transparency: transparency))
+    }
+
+    private static func baseStyle(for theme: AppThemeID) -> ThemeStyle {
         switch theme {
         case .standard: return .standard
         case .windowsXP: return .windowsXP
@@ -71,11 +135,78 @@ extension ThemeStyle {
         }
     }
 
+    private static func effectiveGlassLevel(for theme: AppThemeID, transparency: AppTransparency) -> GlassLevel {
+        guard theme.supportsTransparency else { return .off }
+        switch transparency {
+        case .off: return .off
+        case .low: return .low
+        case .medium: return .medium
+        case .high: return .high
+        case .automatic:
+            switch theme {
+            case .windows7: return .medium
+            case .windows11: return .titleBarOnly
+            case .standard, .windowsXP, .windows10, .gnome: return .off
+            }
+        }
+    }
+
+    /// Returns this base style with the glass level applied. Only the tokens that differ
+    /// between levels are touched; everything else is carried over as is.
+    private func applying(_ glass: GlassLevel) -> ThemeStyle {
+        var style = self
+        style.id = ID(theme: id.theme, glass: glass)
+        style.titleBarGlass = glass != .off
+        style.chromeGlass = false
+        style.titleBarSheen = false
+        style.glassMaterial = .underWindowBackground
+
+        switch glass {
+        case .off:
+            break
+        case .titleBarOnly:
+            style.titleBar = titleBar.opacity(Self.titleBarOnlyOpacity)
+        case .low:
+            style.applyChromeGlass(.low)
+        case .medium:
+            style.applyChromeGlass(.medium)
+        case .high:
+            style.applyChromeGlass(.high)
+        }
+        return style
+    }
+
+    private mutating func applyChromeGlass(_ opacity: ChromeOpacity) {
+        let isStandard = id.theme == .standard
+        chromeGlass = true
+        titleBarSheen = id.theme == .windows7
+        glassMaterial = .popover
+        titleBar = titleBar.opacity(opacity.titleBar)
+        activeTab = activeTab.opacity(opacity.activeTab)
+        sidebar = sidebar.opacity(opacity.sidebar)
+        field = field.opacity(opacity.field)
+
+        if isStandard {
+            let window = Color(nsColor: .windowBackgroundColor)
+            content = window.opacity(opacity.content)
+            toolbar = Fill(window.opacity(opacity.toolbar * Self.standardBarTintFactor))
+            statusBar = Fill(window.opacity(opacity.statusBar * Self.standardBarTintFactor))
+        } else {
+            content = content.opacity(opacity.content)
+            toolbar = toolbar.opacity(opacity.toolbar)
+            statusBar = statusBar.opacity(opacity.statusBar)
+        }
+    }
+
     /// The look the app shipped with: system colors only.
     static let standard = ThemeStyle(
+        id: ID(theme: .standard, glass: .off),
         accentColor: .controlAccentColor,
         titleBar: Fill(Color.primary.opacity(0.04)),
         titleBarGlass: false,
+        chromeGlass: false,
+        titleBarSheen: false,
+        glassMaterial: .underWindowBackground,
         titleBarText: nil,
         activeTab: Color(nsColor: .controlBackgroundColor),
         toolbar: Fill(.clear),
@@ -92,9 +223,13 @@ extension ThemeStyle {
 
     /// Luna: blue title bar, beige toolbars, pale blue task pane.
     static let windowsXP = ThemeStyle(
+        id: ID(theme: .windowsXP, glass: .off),
         accentColor: .themed(light: 0x316AC5, dark: 0x5B8FE0),
         titleBar: Fill(top: tone(0x2B80F5, 0x1F5FC0), bottom: tone(0x0A4FD6, 0x0A3A9E)),
         titleBarGlass: false,
+        chromeGlass: false,
+        titleBarSheen: false,
+        glassMaterial: .underWindowBackground,
         titleBarText: .white,
         activeTab: tone(0xF5F4EA, 0x45433A),
         toolbar: Fill(top: tone(0xF5F4EA, 0x45433A), bottom: tone(0xECE9D8, 0x3A382F)),
@@ -109,19 +244,23 @@ extension ThemeStyle {
         usesSystemListSelection: false
     )
 
-    /// Aero: translucent glass title bar, soft blue gradients, outlined selection.
+    /// Aero: translucent glass frame, crystal blue gradients, glossy sheen, outlined selection.
     static let windows7 = ThemeStyle(
-        accentColor: .themed(light: 0x3399FF, dark: 0x5AAEFF),
-        titleBar: Fill(top: tone(0xDCEAF8, 0x4A607A, alpha: 0.7), bottom: tone(0xB7D0EA, 0x2C3B4E, alpha: 0.7)),
+        id: ID(theme: .windows7, glass: .off),
+        accentColor: .themed(light: 0x0052B4, dark: 0x6BB8FF),
+        titleBar: Fill(top: tone(0x62B2F6, 0x3B78B8), bottom: tone(0x2A7AD2, 0x1D4A82)),
         titleBarGlass: true,
-        titleBarText: nil,
-        activeTab: tone(0xFFFFFF, 0x3A4350, alpha: 0.85),
-        toolbar: Fill(top: tone(0xFBFDFF, 0x3A4350), bottom: tone(0xDCE7F5, 0x2A313B)),
-        content: tone(0xFFFFFF, 0x1E2126),
-        sidebar: tone(0xFAFCFE, 0x23272D),
-        statusBar: Fill(top: tone(0xF2F7FC, 0x2E3540), bottom: tone(0xDFE9F5, 0x262C35)),
-        field: tone(0xFFFFFF, 0x1A1D21),
-        border: tone(0xA7B7CC, 0x4B5666),
+        chromeGlass: true,
+        titleBarSheen: true,
+        glassMaterial: .popover,
+        titleBarText: .white,
+        activeTab: tone(0xF8FBFF, 0x2F3B4A),
+        toolbar: Fill(top: tone(0xF5F9FE, 0x2F3B4A), bottom: tone(0xE1ECF8, 0x222B37)),
+        content: tone(0xFFFFFF, 0x1B2027),
+        sidebar: tone(0xF2F7FD, 0x212934),
+        statusBar: Fill(top: tone(0xEFF6FD, 0x262F3C), bottom: tone(0xDCEAF8, 0x1E2630)),
+        field: tone(0xFFFFFF, 0x181E26),
+        border: tone(0x5B7EA3, 0x4E6885),
         controlRadius: 3, tabRadius: 4, fieldRadius: 2, itemRadius: 3,
         selectionFill: .themed(light: 0x3399FF, dark: 0x5AAEFF, alpha: 0.22),
         selectionBorder: .themed(light: 0x7DA2CE, dark: 0x5A8CC8),
@@ -130,9 +269,13 @@ extension ThemeStyle {
 
     /// Flat and square, with the outlined pale-blue selection.
     static let windows10 = ThemeStyle(
+        id: ID(theme: .windows10, glass: .off),
         accentColor: .themed(light: 0x0078D7, dark: 0x4BA3E8),
         titleBar: Fill(tone(0xFFFFFF, 0x1F1F1F)),
         titleBarGlass: false,
+        chromeGlass: false,
+        titleBarSheen: false,
+        glassMaterial: .underWindowBackground,
         titleBarText: nil,
         activeTab: tone(0xF5F6F7, 0x2B2B2B),
         toolbar: Fill(tone(0xF5F6F7, 0x2B2B2B)),
@@ -149,9 +292,13 @@ extension ThemeStyle {
 
     /// Fluent: Mica-like tab strip, rounded corners, soft selection.
     static let windows11 = ThemeStyle(
+        id: ID(theme: .windows11, glass: .off),
         accentColor: .themed(light: 0x0067C0, dark: 0x4CC2FF),
-        titleBar: Fill(tone(0xEAEEF3, 0x1C1C1C, alpha: 0.75)),
+        titleBar: Fill(tone(0xEAEEF3, 0x1C1C1C)),
         titleBarGlass: true,
+        chromeGlass: false,
+        titleBarSheen: false,
+        glassMaterial: .underWindowBackground,
         titleBarText: nil,
         activeTab: tone(0xF9F9F9, 0x2B2B2B),
         toolbar: Fill(tone(0xF9F9F9, 0x2B2B2B)),
@@ -168,9 +315,13 @@ extension ThemeStyle {
 
     /// Ubuntu's GNOME (Yaru): grey header bar, orange accent, generous rounding.
     static let gnome = ThemeStyle(
+        id: ID(theme: .gnome, glass: .off),
         accentColor: .themed(light: 0xE95420, dark: 0xE95420),
         titleBar: Fill(tone(0xEBEBEB, 0x303030)),
         titleBarGlass: false,
+        chromeGlass: false,
+        titleBarSheen: false,
+        glassMaterial: .underWindowBackground,
         titleBarText: nil,
         activeTab: tone(0xDADADA, 0x454545),
         toolbar: Fill(tone(0xEBEBEB, 0x303030)),
@@ -222,15 +373,21 @@ extension EnvironmentValues {
     }
 }
 
-/// Behind-window blur for glass title bars.
+/// Behind-window blur for glass chrome.
 struct WindowGlass: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var state: NSVisualEffectView.State = .active
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .sidebar
+        view.material = material
         view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
+        view.state = state
         return view
     }
 
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        if nsView.material != material { nsView.material = material }
+        if nsView.state != state { nsView.state = state }
+    }
 }

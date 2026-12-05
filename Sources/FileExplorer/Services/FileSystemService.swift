@@ -532,22 +532,5 @@ struct FileSystemService: Sendable {
         return try fileItem(at: out)
     }
 
-    /// Extracts into a new folder named after the archive. Entries are validated first.
-    func extractZip(_ zipPath: String, into destination: String) throws -> FileItem {
-        let listing = try ProcessRunner.run("/usr/bin/zipinfo", ["-1", zipPath])
-        guard listing.status == 0 else { throw FileOpError("This isn't a valid ZIP archive.") }
-        let entries = String(decoding: listing.stdout, as: UTF8.self).split(separator: "\n").map(String.init)
-        guard entries.allSatisfy(Validation.isSafeArchiveEntry) else {
-            throw FileOpError("This archive contains unsafe paths and wasn't extracted.")
-        }
-        let stem = (PathUtils.basename(zipPath) as NSString).deletingPathExtension
-        let outDir = uniquePath(in: destination, name: stem.isEmpty ? "Extracted" : stem)
-        do { try fm.createDirectory(atPath: outDir, withIntermediateDirectories: false) } catch { throw FileOpError(wrapping: error) }
-        let result = try ProcessRunner.run("/usr/bin/ditto", ["-x", "-k", zipPath, outDir])
-        guard result.status == 0 else {
-            try? fm.removeItem(atPath: outDir)
-            throw FileOpError(result.stderrText.isEmpty ? "Extraction failed." : result.stderrText)
-        }
-        return try fileItem(at: outDir)
-    }
+    // Extraction and browsing live in Archive/ (ArchiveService): one in-process engine for every format.
 }

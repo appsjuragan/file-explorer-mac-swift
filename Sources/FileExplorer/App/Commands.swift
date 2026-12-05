@@ -11,13 +11,15 @@ struct ExplorerCommands: Commands {
             Button("New Window") { openWindow(id: "main") }.keyboardShortcut("n")
             Button("New Tab") { model?.newTab() }.keyboardShortcut("t").disabled(model == nil)
             Divider()
-            Button("New Folder") { model?.createFolder() }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!inFolder)
-            Button("New Text Document") { model?.createTextFile() }.disabled(!inFolder)
+            Button("New Folder") { model?.createFolder() }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!canModify)
+            Button("New Text Document") { model?.createTextFile() }.disabled(!canModify)
             Divider()
             Button("Open") { model?.openSelection() }.keyboardShortcut("o").disabled(!hasSelection)
             Button("Open With…") { model?.openWithSelection() }.disabled(!hasSelection)
             Button("Show in Finder") { model?.revealInFinder() }.disabled(!hasSelection)
-            Button("Open in Terminal") { model?.openTerminal() }.keyboardShortcut("t", modifiers: [.command, .option]).disabled(!inFolder)
+            Button("Open in Terminal") { model?.openTerminal() }.keyboardShortcut("t", modifiers: [.command, .option]).disabled(!canModify)
+            Button(model?.isInArchive == true ? "Extract…" : "Extract All") { model?.extractSelection() }
+                .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(!inFolder)
             Divider()
             Button("Properties") { model?.showProperties() }.keyboardShortcut("i").disabled(model == nil)
             Divider()
@@ -26,7 +28,7 @@ struct ExplorerCommands: Commands {
 
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Rename") { model?.beginRename() }.disabled(model?.selection.count != 1)
+            Button("Rename") { model?.beginRename() }.disabled(model?.selection.count != 1 || !canModify)
             Button("Copy as Path") { model?.copyPaths() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(!hasSelection)
             Divider()
             Button("Select None") { model?.selectNone() }.disabled(!hasSelection)
@@ -68,6 +70,14 @@ struct ExplorerCommands: Commands {
                         }
                     }
                 }
+                Menu("Transparency") {
+                    ForEach(AppTransparency.allCases) { transparency in
+                        Button((model?.transparency == transparency ? "✓ " : "    ") + transparency.title) {
+                            model?.setTransparency(transparency)
+                        }
+                    }
+                }
+                .disabled(!(model?.theme.supportsTransparency ?? false))
             }.disabled(model == nil)
             Menu("Icons") {
                 ForEach(IconThemeID.builtInCases) { theme in
@@ -109,6 +119,8 @@ struct ExplorerCommands: Commands {
 
     private var hasSelection: Bool { !(model?.selection.isEmpty ?? true) }
     private var inFolder: Bool { model.map { !$0.isHome } ?? false }
+    /// False on the Home page and inside archives, which are read-only.
+    private var canModify: Bool { model?.canModifyContents ?? false }
 
     private func closeTab() {
         guard let model else { return }

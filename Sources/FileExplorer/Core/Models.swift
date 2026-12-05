@@ -237,6 +237,17 @@ struct PendingTransfer: Identifiable {
     let clearCut: Bool
 }
 
+/// A password the archive engine needs before it can continue. Shown as a sheet.
+/// The typed password travels through `onSubmit` only; this value never stores it.
+struct ArchivePasswordRequest: Identifiable {
+    let id = UUID()
+    let archiveName: String
+    /// True when a password was already tried and rejected.
+    let isRetry: Bool
+    let onSubmit: @MainActor (String) -> Void
+    let onCancel: (@MainActor () -> Void)?
+}
+
 /// A reversible operation for Undo (⌘Z, like Ctrl+Z in Windows Explorer).
 enum UndoEntry {
     case rename(from: String, to: String)
@@ -375,5 +386,31 @@ struct FileOpError: LocalizedError, Equatable {
             return isPermission(underlying)
         }
         return false
+    }
+}
+
+/// What the chrome shows about the current selection, derived once per selection change.
+struct SelectionDigest {
+    /// Selected items in display order.
+    let items: [FileItem]
+    let fileCount: Int
+    /// Total size of the selected files (folders are not measured).
+    let fileBytes: Int64
+    /// `true` when at least one selected file can be opened as an archive.
+    let containsArchiveFile: Bool
+
+    init(items: [FileItem]) {
+        var fileCount = 0
+        var fileBytes: Int64 = 0
+        var containsArchiveFile = false
+        for item in items where !item.isDirectory {
+            fileCount += 1
+            fileBytes = fileBytes.addingReportingOverflow(item.size).partialValue
+            if !containsArchiveFile && ArchiveService.isArchiveName(item.name) { containsArchiveFile = true }
+        }
+        self.items = items
+        self.fileCount = fileCount
+        self.fileBytes = fileBytes
+        self.containsArchiveFile = containsArchiveFile
     }
 }

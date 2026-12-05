@@ -33,6 +33,22 @@ struct WindowDragArea: NSViewRepresentable {
 
     private final class DragView: NSView {
         override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                case "Minimize":
+                    window?.performMiniaturize(nil)
+                case "None":
+                    break
+                default:
+                    window?.performZoom(nil)
+                }
+                return
+            }
+            window?.performDrag(with: event)
+        }
     }
 }
 
@@ -52,7 +68,7 @@ struct FlatButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: theme.controlRadius)
                     .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : (hovering && isEnabled ? 0.08 : 0)))
             )
-            .opacity(isEnabled ? 1 : 0.35)
+            .opacity(isEnabled ? 1 : 0.48)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
     }
@@ -82,10 +98,13 @@ struct BarSeparator: View {
 // MARK: - Pane resize handle
 
 /// Thin draggable divider. `invert` is true for a pane that grows when dragged leftwards.
+/// `onChange` reports the live width on every drag event; `onEnded` fires once on release,
+/// which is where callers should persist the result.
 struct ResizeHandle: View {
     let value: Double
     var invert = false
     let onChange: (Double) -> Void
+    var onEnded: () -> Void = {}
 
     @State private var start: Double?
 
@@ -107,7 +126,10 @@ struct ResizeHandle: View {
                                 start = origin
                                 onChange(origin + Double(invert ? -drag.translation.width : drag.translation.width))
                             }
-                            .onEnded { _ in start = nil }
+                            .onEnded { _ in
+                                start = nil
+                                onEnded()
+                            }
                     )
             )
     }

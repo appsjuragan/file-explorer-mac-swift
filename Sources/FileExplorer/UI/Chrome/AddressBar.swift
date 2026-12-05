@@ -61,6 +61,11 @@ struct AddressBar: View {
         .frame(height: 30)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: theme.fieldRadius).fill(theme.field))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.fieldRadius)
+                .stroke(Color.white.opacity(theme.titleBarSheen ? 0.55 : 0), lineWidth: 1)
+                .padding(1)
+        )
         .overlay(RoundedRectangle(cornerRadius: theme.fieldRadius).stroke(editing ? theme.accent : theme.border, lineWidth: editing ? 1.5 : 1))
     }
 
@@ -114,6 +119,11 @@ struct AddressBar: View {
         .padding(.horizontal, 8)
         .frame(width: 230, height: 30)
         .background(RoundedRectangle(cornerRadius: theme.fieldRadius).fill(theme.field))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.fieldRadius)
+                .stroke(Color.white.opacity(theme.titleBarSheen ? 0.55 : 0), lineWidth: 1)
+                .padding(1)
+        )
         .overlay(RoundedRectangle(cornerRadius: theme.fieldRadius).stroke(theme.border))
     }
 }

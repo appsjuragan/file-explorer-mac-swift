@@ -5,22 +5,47 @@ struct TabStrip: View {
     @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
     let leadingInset: CGFloat
+    @Namespace private var tabNamespace
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(alignment: .center, spacing: 2) {
             ForEach(model.tabs) { tab in
-                TabButton(model: model, tab: tab, isActive: tab.id == model.activeTabID, canClose: model.tabs.count > 1)
+                TabButton(
+                    model: model,
+                    tab: tab,
+                    isActive: tab.id == model.activeTabID,
+                    canClose: model.tabs.count > 1,
+                    namespace: tabNamespace
+                )
+                .zIndex(tab.id == model.activeTabID ? 1 : 0)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
             }
-            IconButton(symbol: "plus", help: "New tab (⌘T)") { model.newTab() }
-                .foregroundStyle(theme.titleBarText ?? Color.primary)
+            IconButton(symbol: "plus", help: "New tab (⌘T)") {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    model.newTab()
+                }
+            }
+            .foregroundStyle(theme.titleBarText ?? Color.primary)
+            .shadow(color: theme.titleBarSheen ? .black.opacity(0.55) : .clear, radius: 1.5, y: 0.5)
+            .padding(.leading, 4)
             Spacer(minLength: 0)
         }
+        .padding(.top, 6)
         .padding(.leading, leadingInset)
         .padding(.trailing, 8)
-        .frame(height: 38)
+        .frame(height: 38, alignment: .bottom)
+        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.activeTabID)
+        .animation(.easeOut(duration: 0.18), value: model.tabs.map(\.id))
         .background(WindowDragArea())
-        .background(theme.titleBar.gradient)
-        .background { if theme.titleBarGlass { WindowGlass() } }
+        .background {
+            ZStack {
+                theme.titleBar.gradient
+                if theme.titleBarSheen {
+                    AeroTitleBarSheen()
+                }
+            }
+        }
+        .background { if theme.titleBarGlass && !theme.chromeGlass { WindowGlass(material: theme.glassMaterial).ignoresSafeArea() } }
     }
 }
 
@@ -30,39 +55,201 @@ private struct TabButton: View {
     let tab: Tab
     let isActive: Bool
     let canClose: Bool
+    let namespace: Namespace.ID
 
     @State private var hovering = false
 
     private var title: String { PathUtils.displayName(tab.path, homeDir: model.homeDir) }
+    private var bottomFlare: CGFloat { theme.tabRadius > 0 ? min(8, max(6, theme.tabRadius)) : 0 }
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: tab.path == PathUtils.home ? "house" : "folder")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Text(title).font(.system(size: 12)).lineLimit(1)
+                .foregroundStyle(isActive ? Color.primary.opacity(0.75) : (theme.titleBarText ?? Color.primary).opacity(0.88))
+            Text(title)
+                .font(.system(size: 12, weight: isActive || theme.titleBarSheen ? .medium : .regular))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
             if canClose {
-                Button { model.closeTab(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
-                    .buttonStyle(.plain)
-                    .opacity(hovering || isActive ? 0.8 : 0)
-                    .help("Close tab (⌘W)")
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        model.closeTab(tab.id)
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hovering || isActive ? 0.8 : 0)
+                .help("Close tab (⌘W)")
             }
         }
         .foregroundStyle(isActive ? Color.primary : (theme.titleBarText ?? Color.primary))
+        .shadow(color: !isActive && theme.titleBarSheen ? .black.opacity(0.55) : .clear, radius: 1.5, y: 0.5)
         .padding(.horizontal, 10)
-        .frame(minWidth: 110, maxWidth: 220, minHeight: 30)
-        .background(
-            RoundedRectangle(cornerRadius: theme.tabRadius)
-                .fill(isActive ? theme.activeTab : Color.primary.opacity(hovering ? 0.06 : 0))
-        )
-        .overlay(RoundedRectangle(cornerRadius: theme.tabRadius).stroke(Color.primary.opacity(isActive ? 0.1 : 0)))
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .onTapGesture { model.setActiveTab(tab.id) }
-        .contextMenu {
-            Button("Duplicate tab") { model.setActiveTab(tab.id); model.duplicateActiveTab() }
-            Button("Close tab") { model.closeTab(tab.id) }.disabled(!canClose)
-            Button("Close other tabs") { model.closeOtherTabs(keeping: tab.id) }.disabled(!canClose)
+        .frame(minWidth: 110, maxWidth: 220, minHeight: 32, maxHeight: 32)
+        .background {
+            if isActive {
+                ZStack {
+                    TabShape(radius: theme.tabRadius, flare: bottomFlare, roundBottom: false)
+                        .fill(theme.activeTab)
+                    TabTopBorderShape(radius: theme.tabRadius, flare: bottomFlare)
+                        .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+                }
+                .matchedGeometryEffect(id: "activeTab", in: namespace)
+            } else {
+                RoundedRectangle(cornerRadius: theme.tabRadius)
+                    .fill(Color.primary.opacity(hovering ? 0.06 : 0))
+            }
         }
+        .contentShape(Rectangle())
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                model.setActiveTab(tab.id)
+            }
+        }
+        .contextMenu {
+            Button("Duplicate tab") {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                    model.setActiveTab(tab.id)
+                    model.duplicateActiveTab()
+                }
+            }
+            Button("Close tab") {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    model.closeTab(tab.id)
+                }
+            }.disabled(!canClose)
+            Button("Close other tabs") {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    model.closeOtherTabs(keeping: tab.id)
+                }
+            }.disabled(!canClose)
+        }
+    }
+}
+
+/// Tab silhouette: rounded on top, softly flared at the bottom when active so it joins the toolbar below.
+private struct TabShape: Shape {
+    let radius: CGFloat
+    let flare: CGFloat
+    let roundBottom: Bool
+
+    func path(in rect: CGRect) -> Path {
+        if roundBottom {
+            return RoundedRectangle(cornerRadius: radius).path(in: rect)
+        }
+        var path = Self.topArchPath(in: rect, radius: radius, flare: flare)
+        path.closeSubpath()
+        return path
+    }
+
+    static func topArchPath(in rect: CGRect, radius: CGFloat, flare: CGFloat) -> Path {
+        let r = max(0, min(radius, min(rect.width / 2, rect.height / 2)))
+        let f = max(0, min(flare, rect.height / 2))
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX - f, y: rect.maxY))
+        if f > 0 {
+            path.addQuadCurve(
+                to: CGPoint(x: rect.minX, y: rect.maxY - f),
+                control: CGPoint(x: rect.minX, y: rect.maxY)
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        if r > 0 {
+            path.addArc(
+                center: CGPoint(x: rect.minX + r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        if r > 0 {
+            path.addArc(
+                center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(270),
+                endAngle: .degrees(0),
+                clockwise: false
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - f))
+        if f > 0 {
+            path.addQuadCurve(
+                to: CGPoint(x: rect.maxX + f, y: rect.maxY),
+                control: CGPoint(x: rect.maxX, y: rect.maxY)
+            )
+        }
+        return path
+    }
+}
+
+/// Border on left, top, and right edges (including bottom flare), leaving the bottom open to blend with the toolbar.
+private struct TabTopBorderShape: Shape {
+    let radius: CGFloat
+    let flare: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let insetRect = CGRect(
+            x: rect.minX + 0.5,
+            y: rect.minY + 0.5,
+            width: max(0, rect.width - 1),
+            height: max(0, rect.height - 1)
+        )
+        return TabShape.topArchPath(in: insetRect, radius: max(0, radius - 0.5), flare: flare)
+    }
+}
+
+/// Windows 7 Aero specular glass sheen: glossy top bevel, crisp inner highlight, and diagonal light streaks.
+private struct AeroTitleBarSheen: View {
+    var body: some View {
+        ZStack(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: .white.opacity(0.45), location: 0.0),
+                    .init(color: .white.opacity(0.18), location: 0.45),
+                    .init(color: .white.opacity(0.02), location: 0.52),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            Canvas { ctx, size in
+                let streaks: [(x: CGFloat, w: CGFloat, alpha: Double)] = [
+                    (size.width * 0.22, 54, 0.16),
+                    (size.width * 0.30, 22, 0.11),
+                    (size.width * 0.64, 64, 0.14),
+                    (size.width * 0.72, 26, 0.09)
+                ]
+                for streak in streaks {
+                    var p = Path()
+                    let slant: CGFloat = size.height * 0.85
+                    p.move(to: CGPoint(x: streak.x, y: 0))
+                    p.addLine(to: CGPoint(x: streak.x + streak.w, y: 0))
+                    p.addLine(to: CGPoint(x: streak.x + streak.w - slant, y: size.height))
+                    p.addLine(to: CGPoint(x: streak.x - slant, y: size.height))
+                    p.closeSubpath()
+                    ctx.fill(
+                        p,
+                        with: .linearGradient(
+                            Gradient(colors: [.white.opacity(streak.alpha), .white.opacity(streak.alpha * 0.15)]),
+                            startPoint: CGPoint(x: streak.x, y: 0),
+                            endPoint: CGPoint(x: streak.x - slant, y: size.height)
+                        )
+                    )
+                }
+            }
+            .allowsHitTesting(false)
+            Color.white.opacity(0.65).frame(height: 1)
+        }
+        .allowsHitTesting(false)
     }
 }

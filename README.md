@@ -1,5 +1,7 @@
 # File Explorer for macOS (native)
 
+<img src="Resources/AppIcon.png" width="128" alt="File Explorer app icon: a golden folder with a compass set into its front">
+
 A tabbed file manager for macOS that follows the layout, menus and shortcuts of the current Windows 11
 File Explorer — written in **Swift / SwiftUI / AppKit** with no web runtime and no third-party packages.
 
@@ -15,6 +17,12 @@ File Explorer — written in **Swift / SwiftUI / AppKit** with no web runtime an
   View › Icons overrides it. The Windows XP (Classic) icons are original artwork in that style.
 - **Windows shortcuts**: Backspace or ⌥← = Back, ⌥→ = Forward, ⌥↑ = Up, F2 rename, F5 refresh, Del delete,
   Enter open, ⌥Enter properties, ⌘Z undo (rename, move, copy, delete), type-ahead selection.
+- **Archives open like folders** — double-click a ZIP, 7Z, RAR, TAR, TAR.GZ or ISO file and browse it in the
+  same tab: breadcrumbs, search, sorting and the details pane all work inside. Nothing is unpacked to browse;
+  no other app or command-line tool is started. Password-protected archives ask once per session
+  (ZIP legacy + AES, 7z AES-256 including hidden file names, RAR 5 AES-256 including hidden file names).
+  Extract everything, or copy selected items out and paste them into a folder. See
+  [ARCHIVE_NOTES.md](ARCHIVE_NOTES.md) for format coverage and limits.
 - **Context menu** with the icon row (Cut, Copy, Paste, Rename, Delete), Open with, Compress / Extract, Share,
   Copy as path, Open in Terminal, pin to Quick access.
 - **Drag & drop** between windows, tabs, Finder and the navigation pane (⌥ = copy; same volume = move).
@@ -27,12 +35,16 @@ Requirements: macOS 13+, Xcode command line tools (Swift 5.9+).
 
 ```sh
 swift build -c release          # binary only
-swift test                      # unit tests
+swift test                      # unit tests (archive engine against real ZIP/7z/RAR/TAR/ISO files)
 scripts/build-app.sh            # universal "File Explorer.app" + zip in dist/ (ad-hoc signed)
 ```
 
 For a Developer-ID signed, notarized build copy `.env.signing.example` to `.env.signing`, then run
 `SIGN_IDENTITY="Developer ID Application: …" NOTARIZE=1 scripts/build-app.sh`.
+
+The app icon ships prebuilt as `Resources/AppIcon.icns`. Its SVG masters and generator are in
+`packaging/icon/`; `packaging/make-icon.sh` rebuilds the `.icns` after a design change
+(needs `brew install librsvg`).
 
 ## Permissions
 
@@ -44,10 +56,17 @@ in System Settings › Privacy & Security; the app offers a shortcut when it hit
 
 - **No telemetry.** The app sends no analytics. Its only network request is an optional, notify-only
   check of the project's GitHub Releases page; set `FE_NO_UPDATES=1` to disable it.
-- File names are validated before any rename or create; archives are pre-scanned and rejected if an entry
-  would escape the destination (zip-slip); external tools are run with fixed paths, no shell and a minimal
-  environment; symlinks are never followed during copy, search or size scans; only https URLs on known
-  hosts are ever opened.
+- File names are validated before any rename or create; external tools (used only by Compress) are run with
+  fixed paths, no shell and a minimal environment; symlinks are never followed during copy, search or size
+  scans; only https URLs on known hosts are ever opened.
+- **Archives are untrusted input.** They are parsed in-process by bounds-checked Swift code with hard limits
+  on entry counts, header sizes, dictionary sizes and key-stretching cost. Entries with absolute or `..`
+  paths are never listed or written (zip-slip); extraction never overwrites, never writes through a link,
+  creates links only when they stay inside the extracted folder, ignores setuid/permission bits other than
+  "executable", and copies the archive's quarantine flag to everything extracted so Gatekeeper still applies.
+- **Archive passwords** are kept in memory only while the archive is open in the app. They are never written
+  to preferences, logs or the session file. Files opened from inside an archive are unpacked to an
+  owner-only temporary folder that is removed when the app quits.
 - Preferences (pinned folders, categories, recent items, view settings) are stored locally in
   `UserDefaults`. Recent items hold file paths, so clear them from Home › Recent if the Mac is shared.
 

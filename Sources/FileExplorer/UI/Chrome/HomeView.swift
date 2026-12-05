@@ -88,7 +88,7 @@ private struct HomeRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: IconProvider.shared.icon(for: item)).resizable().frame(width: 18, height: 18)
+            Image(nsImage: IconProvider.shared.listIcon(for: item)).resizable().frame(width: 18, height: 18)
             Text(item.name).font(.system(size: 12)).lineLimit(1)
             Text(Formatting.abbreviatingHome(PathUtils.parent(item.path), home: model.homeDir))
                 .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)

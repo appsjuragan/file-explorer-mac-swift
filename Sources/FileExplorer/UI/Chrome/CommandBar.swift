@@ -8,19 +8,32 @@ struct CommandBar: View {
     private var hasSelection: Bool { !model.selection.isEmpty }
     private var hasSingle: Bool { model.selection.count == 1 }
     private var inFolder: Bool { !model.isHome }
+    /// False on the Home page and inside archives, which are read-only.
+    private var canModify: Bool { model.canModifyContents }
+    private var canExtract: Bool {
+        model.isInArchive || model.selectionDigest.containsArchiveFile
+    }
 
     var body: some View {
         HStack(spacing: 2) {
             newMenu
             BarSeparator()
-            IconButton(symbol: "scissors", help: "Cut (⌘X)") { model.cutSelection() }.disabled(!hasSelection)
+            IconButton(symbol: "scissors", help: "Cut (⌘X)") { model.cutSelection() }.disabled(!hasSelection || model.isInArchive)
             IconButton(symbol: "doc.on.doc", help: "Copy (⌘C)") { model.copySelection() }.disabled(!hasSelection)
             IconButton(symbol: "doc.on.clipboard", help: "Paste (⌘V)") { model.paste() }.disabled(!model.canPaste)
-            IconButton(symbol: "pencil", help: "Rename (F2)") { model.beginRename() }.disabled(!hasSingle)
+            IconButton(symbol: "pencil", help: "Rename (F2)") { model.beginRename() }.disabled(!hasSingle || model.isInArchive)
             IconButton(symbol: "square.and.arrow.up", help: "Share") {
                 if let view = model.window?.contentView { model.share(from: view) }
-            }.disabled(!hasSelection)
-            IconButton(symbol: "trash", help: "Delete (Del)") { model.deleteSelection() }.disabled(!hasSelection)
+            }.disabled(!hasSelection || model.isInArchive)
+            IconButton(symbol: "trash", help: "Delete (Del)") { model.deleteSelection() }.disabled(!hasSelection || model.isInArchive)
+            if model.isInArchive {
+                BarSeparator()
+                Button { model.extractSelection() } label: {
+                    Label(hasSelection ? "Extract selected…" : "Extract all…", systemImage: "arrow.up.bin").font(.system(size: 12))
+                }
+                .buttonStyle(.borderless)
+                .help("Extract to a folder you choose")
+            }
             BarSeparator()
             sortMenu
             viewMenu
@@ -31,6 +44,7 @@ struct CommandBar: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 40)
+        .background(WindowDragArea())
     }
 
     private var newMenu: some View {
@@ -41,8 +55,9 @@ struct CommandBar: View {
             Label("New", systemImage: "plus.circle").font(.system(size: 12))
         }
         .menuStyle(.borderlessButton)
+        .tint(.primary)
         .fixedSize()
-        .disabled(!inFolder || model.isSearchResults)
+        .disabled(!canModify || model.isSearchResults)
         .help("New")
     }
 
@@ -72,6 +87,7 @@ struct CommandBar: View {
             Label("Sort", systemImage: "arrow.up.arrow.down").font(.system(size: 12))
         }
         .menuStyle(.borderlessButton)
+        .tint(.primary)
         .fixedSize()
         .disabled(!inFolder)
         .help("Sort and group")
@@ -109,6 +125,14 @@ struct CommandBar: View {
                         }
                     }
                 }
+                Menu("Transparency") {
+                    ForEach(AppTransparency.allCases) { transparency in
+                        Button { model.setTransparency(transparency) } label: {
+                            Label(transparency.title, systemImage: model.transparency == transparency ? "checkmark" : transparency.symbol)
+                        }
+                    }
+                }
+                .disabled(!model.theme.supportsTransparency)
             }
             Menu("Icons") {
                 ForEach(IconThemeID.builtInCases) { theme in
@@ -155,6 +179,7 @@ struct CommandBar: View {
             Label("View", systemImage: model.viewMode.symbol).font(.system(size: 12))
         }
         .menuStyle(.borderlessButton)
+        .tint(.primary)
         .fixedSize()
         .disabled(!inFolder)
         .help("View")
@@ -166,10 +191,10 @@ struct CommandBar: View {
             Button("Select none") { model.selectNone() }
             Button("Invert selection") { model.invertSelection() }
             Divider()
-            Button("Compress…") { model.compressSelection() }.disabled(!hasSelection)
-            Button("Extract all") { model.extractSelection() }.disabled(model.selectedItems.allSatisfy { $0.ext != "zip" })
+            Button("Compress…") { model.compressSelection() }.disabled(!hasSelection || model.isInArchive)
+            Button(model.isInArchive ? "Extract…" : "Extract all") { model.extractSelection() }.disabled(!canExtract)
             Divider()
-            Button("Open in Terminal") { model.openTerminal() }.disabled(!inFolder)
+            Button("Open in Terminal") { model.openTerminal() }.disabled(!canModify)
             Button("Properties") { model.showProperties() }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 14))

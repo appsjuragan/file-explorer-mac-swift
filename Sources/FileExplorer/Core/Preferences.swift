@@ -55,6 +55,14 @@ enum AppThemeID: String, Codable, CaseIterable, Identifiable {
         case .gnome: return .ubuntu
         }
     }
+
+    /// Only glass-capable themes (Windows 7 Aero and Windows 11) use transparency; classic themes stay solid.
+    var supportsTransparency: Bool {
+        switch self {
+        case .windows7, .windows11: return true
+        case .standard, .windowsXP, .windows10, .gnome: return false
+        }
+    }
 }
 
 /// Light/dark look of the whole app. `system` follows the macOS setting.
@@ -78,6 +86,37 @@ enum AppAppearance: String, Codable, CaseIterable, Identifiable {
         case .system: return "circle.lefthalf.filled"
         case .light: return "sun.max"
         case .dark: return "moon"
+        }
+    }
+}
+
+/// Window glass / transparency intensity. `automatic` follows each theme's default.
+enum AppTransparency: String, Codable, CaseIterable, Identifiable {
+    case automatic
+    case off
+    case low
+    case medium
+    case high
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .automatic: return "Default"
+        case .off: return "Off"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .automatic: return "sparkles"
+        case .off: return "circle.slash"
+        case .low: return "circle.bottomhalf.filled"
+        case .medium: return "circle.lefthalf.filled"
+        case .high: return "circle.dotted"
         }
     }
 }
@@ -131,6 +170,7 @@ struct Prefs: Codable, Equatable {
     var thisPCCollapsed = false
     var theme: AppThemeID = .standard
     var appearance: AppAppearance = .system
+    var transparency: AppTransparency = .automatic
     var iconTheme: IconThemeID = .windows
     var customIconThemePath: String? = nil
     var previewWidth: Double = 300
@@ -163,6 +203,7 @@ struct Prefs: Codable, Equatable {
         thisPCCollapsed = try c.decodeIfPresent(Bool.self, forKey: .thisPCCollapsed) ?? d.thisPCCollapsed
         theme = try c.decodeIfPresent(AppThemeID.self, forKey: .theme) ?? d.theme
         appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? d.appearance
+        transparency = try c.decodeIfPresent(AppTransparency.self, forKey: .transparency) ?? d.transparency
         iconTheme = try c.decodeIfPresent(IconThemeID.self, forKey: .iconTheme) ?? d.iconTheme
         customIconThemePath = try c.decodeIfPresent(String.self, forKey: .customIconThemePath) ?? d.customIconThemePath
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? d.previewWidth
@@ -176,6 +217,30 @@ struct Prefs: Codable, Equatable {
         recents = try c.decodeIfPresent([String].self, forKey: .recents) ?? d.recents
         restoreSession = try c.decodeIfPresent(Bool.self, forKey: .restoreSession) ?? d.restoreSession
         lastSession = try c.decodeIfPresent(SavedSession.self, forKey: .lastSession) ?? d.lastSession
+    }
+}
+
+extension Prefs {
+    /// The settings some view displays. Session snapshots and column widths are written
+    /// often (every navigation, every column drag) and are read on demand by their owner,
+    /// so a change to those alone should not redraw every window.
+    var displayedSettings: Prefs {
+        var copy = self
+        copy.lastSession = nil
+        copy.columnWidths = [:]
+        return copy
+    }
+
+    static func clampedSidebarWidth(_ width: Double) -> Double {
+        clamp(width, to: sidebarRange)
+    }
+
+    static func clampedPreviewWidth(_ width: Double) -> Double {
+        clamp(width, to: previewRange)
+    }
+
+    private static func clamp(_ width: Double, to range: ClosedRange<Double>) -> Double {
+        min(range.upperBound, max(range.lowerBound, width.rounded()))
     }
 }
 

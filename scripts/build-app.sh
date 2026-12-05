@@ -39,7 +39,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/FileExplorer"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
-if [ -f build/icon.png ]; then
+# The icon ships prebuilt (packaging/make-icon.sh regenerates it); build/icon.png is the
+# older flow and is only used when the prebuilt file is missing.
+if [ -f Resources/AppIcon.icns ]; then
+  cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+elif [ -f build/icon.png ]; then
   ICONSET=$(mktemp -d)/AppIcon.iconset
   mkdir -p "$ICONSET"
   for size in 16 32 128 256 512; do

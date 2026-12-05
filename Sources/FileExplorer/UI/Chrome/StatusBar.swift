@@ -7,17 +7,17 @@ struct StatusBar: View {
 
     private var summary: String {
         if model.isHome { return "" }
-        let total = "\(model.items.count) item\(model.items.count == 1 ? "" : "s")"
-        let selected = model.selectedItems
-        guard !selected.isEmpty else { return total }
-        let files = selected.filter { !$0.isDirectory }
-        let size = files.isEmpty ? "" : "  \(Formatting.bytes(files.reduce(0) { $0 + $1.size }))"
-        return "\(total)   |   \(selected.count) selected\(size)"
+        let count = "\(model.items.count) item\(model.items.count == 1 ? "" : "s")"
+        let total = model.isInArchive ? count + "   |   Read-only archive" : count
+        let selected = model.selectionDigest
+        guard !selected.items.isEmpty else { return total }
+        let size = selected.fileCount == 0 ? "" : "  \(Formatting.bytes(selected.fileBytes))"
+        return "\(total)   |   \(selected.items.count) selected\(size)"
     }
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(model.statusMessage ?? summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            Text(model.statusMessage ?? summary).font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(1)
             Spacer(minLength: 0)
             modeButton(.details)
             modeButton(.large)

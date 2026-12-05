@@ -1,34 +1,36 @@
 #!/bin/sh
-# Regenerate build/icon.png (the macOS app icon) from build/icon.svg.
+# Rebuild the macOS app icon (Resources/AppIcon.icns) from its SVG masters.
 #
-# macOS app icons follow Apple's icon grid: a 1024x1024 transparent canvas
-# with the artwork inside a rounded rectangle of 824x824 (corner radius ~185).
-# Painting the full canvas makes the icon look oversized in the Dock.
+#   packaging/icon/AppIcon.svg         full artwork, used from 64 px up
+#   packaging/icon/AppIcon-small.svg   simplified artwork for 16 and 32 px
 #
-# Requires ImageMagick (brew install imagemagick). Its built-in SVG renderer
-# only handles the flat folder glyph in icon.svg, so the squircle background
-# and drop shadow are composited here rather than drawn in the SVG.
+# Both follow Apple's icon grid: a 1024x1024 transparent canvas with the artwork on an
+# 824x824 rounded plate, drop shadow included. To change the design, edit
+# packaging/icon/make_icon.py and run this script; it regenerates the SVGs too.
+#
+# Requires librsvg (brew install librsvg) and python3. The .icns is committed, so a normal
+# build (scripts/build-app.sh) needs neither.
 set -eu
 cd "$(dirname "$0")/.."
+
+command -v rsvg-convert >/dev/null 2>&1 || { echo "rsvg-convert not found (brew install librsvg)" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "python3 not found" >&2; exit 1; }
+
+icon_dir="packaging/icon"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Folder glyph, rendered at the SVG's natural 1024px then scaled to the grid.
-magick -background none build/icon.svg -resize 688x688 "$tmp/glyph.png"
+python3 "$icon_dir/make_icon.py" "$icon_dir/AppIcon.svg"
+python3 "$icon_dir/make_icon.py" "$icon_dir/AppIcon-small.svg" --small
 
-# Blue squircle: 824px rounded rect on a transparent 1024 canvas.
-magick -size 824x824 xc:black -fill white \
-  -draw "roundrectangle 0,0,823,823,185,185" "$tmp/mask.png"
-magick -size 824x824 gradient:'#3b82f6'-'#1e40af' "$tmp/mask.png" \
-  -alpha off -compose CopyOpacity -composite "$tmp/bg.png"
-magick "$tmp/bg.png" -background none -gravity center -extent 1024x1024 "$tmp/canvas.png"
+for size in 16 32; do
+  rsvg-convert -w "$size" -h "$size" "$icon_dir/AppIcon-small.svg" -o "$tmp/p$size.png"
+done
+for size in 64 128 256 512 1024; do
+  rsvg-convert -w "$size" -h "$size" "$icon_dir/AppIcon.svg" -o "$tmp/p$size.png"
+done
 
-# Soft drop shadow under the glyph. The folder sits 21px below the centre of
-# its own canvas (glyph centre is at 17/32 of the viewBox), hence the -21.
-magick "$tmp/glyph.png" -background black -shadow 22x12+0+0 "$tmp/shadow.png"
-magick "$tmp/canvas.png" \
-  "$tmp/shadow.png" -gravity center -geometry +0-9 -composite \
-  "$tmp/glyph.png" -gravity center -geometry +0-21 -composite \
-  build/icon.png
+python3 "$icon_dir/make_icns.py" "$tmp" Resources/AppIcon.icns
+cp "$tmp/p1024.png" Resources/AppIcon.png
 
-echo "wrote build/icon.png"
+echo "wrote Resources/AppIcon.icns and Resources/AppIcon.png"

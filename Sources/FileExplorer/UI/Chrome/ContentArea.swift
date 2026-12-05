@@ -3,6 +3,9 @@ import SwiftUI
 /// Picks the Home page, the Details table, or the icon grid, and overlays load / error / empty states.
 struct ContentArea: View {
     @ObservedObject var model: ExplorerModel
+    @State private var tabOpacity: Double = 1
+    @State private var tabOffset: CGFloat = 0
+    @State private var lastTabIndex = 0
 
     var body: some View {
         ZStack {
@@ -15,9 +18,34 @@ struct ContentArea: View {
                 if model.items.isEmpty && !model.isLoading { EmptyState(searching: model.isSearchResults) }
             }
         }
+        .opacity(tabOpacity)
+        .offset(x: tabOffset)
+        .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.15), value: model.isHome)
         .overlay(alignment: .top) {
             if model.isLoading { ProgressView().progressViewStyle(.linear).controlSize(.small) }
+        }
+        .onAppear {
+            lastTabIndex = model.tabs.firstIndex(where: { $0.id == model.activeTabID }) ?? 0
+        }
+        .onChange(of: model.activeTabID) { newID in
+            let newIndex = model.tabs.firstIndex(where: { $0.id == newID }) ?? lastTabIndex
+            let direction: CGFloat = newIndex >= lastTabIndex ? 1 : -1
+            lastTabIndex = newIndex
+
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                tabOpacity = 0.25
+                tabOffset = direction * 14
+            }
+            DispatchQueue.main.async {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    tabOpacity = 1
+                    tabOffset = 0
+                }
+            }
         }
     }
 

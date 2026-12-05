@@ -269,8 +269,44 @@ struct ContextMenuBuilder {
     func menu(for path: String?) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        if let path { addItemCommands(to: menu, path: path) } else { addBackgroundCommands(to: menu) }
+        if model.isInArchive {
+            addArchiveCommands(to: menu, path: path)
+        } else if let path {
+            addItemCommands(to: menu, path: path)
+        } else {
+            addBackgroundCommands(to: menu)
+        }
         return menu
+    }
+
+    // MARK: Inside an archive (read-only)
+
+    private func addArchiveCommands(to menu: NSMenu, path: String?) {
+        if let path {
+            let selection = model.contextSelection(for: path)
+            let item = model.item(at: path)
+            if let item { menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.openItem(item) }) }
+            if item?.opensAsFolder ?? false {
+                menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
+            }
+            menu.addItem(.separator())
+            let title = selection.count == 1 ? "Extract…" : "Extract \(selection.count) items…"
+            menu.addItem(ClosureMenuItem(title, symbol: "arrow.up.bin") { model.extractSelection() })
+            menu.addItem(ClosureMenuItem("Copy", symbol: "doc.on.doc", key: "c", modifiers: .command) { model.copySelection() })
+            menu.addItem(ClosureMenuItem("Copy as path", symbol: "link") { model.copyPaths() })
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem("Properties", symbol: "info.circle", key: "i", modifiers: .command) { model.showProperties(path) })
+        } else {
+            menu.addItem(ClosureMenuItem("Extract all…", symbol: "arrow.up.bin") {
+                model.selectNone()
+                model.extractSelection()
+            })
+            menu.addItem(ClosureMenuItem("Refresh", symbol: "arrow.clockwise", key: "r", modifiers: .command) { model.refresh() })
+            menu.addItem(ClosureMenuItem("Show archive in Finder", symbol: "folder") { model.revealInFinder() })
+            menu.addItem(ClosureMenuItem("Select all", key: "a", modifiers: .command) { model.selectAll() })
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem("Properties", symbol: "info.circle", key: "i", modifiers: .command) { model.showProperties(model.currentPath) })
+        }
     }
 
     // MARK: Item menu
@@ -280,7 +316,7 @@ struct ContextMenuBuilder {
         let single = selection.count == 1
         let item = model.item(at: path)
         let isFolder = item?.opensAsFolder ?? false
-        let isZip = item?.ext == "zip"
+        let isArchive = item.map { !$0.isDirectory && ArchiveService.isArchiveName($0.name) } ?? false
 
         menu.addItem(iconRow(single: single))
         menu.addItem(.separator())
@@ -296,7 +332,10 @@ struct ContextMenuBuilder {
         menu.addItem(.separator())
 
         menu.addItem(ClosureMenuItem("Compress…", symbol: "doc.zipper") { model.compressSelection() })
-        if isZip { menu.addItem(ClosureMenuItem("Extract All…", symbol: "arrow.up.bin") { model.extractSelection() }) }
+        if isArchive {
+            menu.addItem(ClosureMenuItem("Extract All…", symbol: "arrow.up.bin") { model.extractSelection() })
+            menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
+        }
 
         if isFolder {
             let pinned = model.isPinned(path)

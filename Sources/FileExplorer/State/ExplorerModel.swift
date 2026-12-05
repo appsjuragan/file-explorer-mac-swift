@@ -30,6 +30,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     private let fs: FileSystemService
     private let cloud: CloudService
+    private let archives: ArchiveService
     private let watcher = DirectoryWatcher()
     private var bag = Set<AnyCancellable>()
     private var started = false
@@ -38,6 +39,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published private(set) var tabs: [Tab]
     @Published private(set) var activeTabID: UUID
     @Published private(set) var currentPath = PathUtils.home
+    /// Set while the tab shows the inside of an archive (read-only); nil in ordinary folders.
+    @Published private(set) var archiveLocation: ArchiveLocation?
 
     // MARK: Contents
     @Published private(set) var items: [FileItem] = []
@@ -59,12 +62,31 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var renamingCategoryID: String?
 
     // MARK: Folder tree (Navigation pane)
-    @Published var treeExpandedPaths: Set<String> = []
-    @Published var treeChildren: [String: [FileItem]] = [:]
-    @Published var treeLoadingPaths: Set<String> = []
+    @Published var treeExpandedPaths: Set<String> = [] {
+        didSet { treeRevision &+= 1 }
+    }
+    @Published var treeChildren: [String: [FileItem]] = [:] {
+        didSet { treeRevision &+= 1 }
+    }
+    /// Bumped whenever the folder tree's shape changes. Tree rows compare this instead of
+    /// observing the whole model, so unrelated updates leave the sidebar alone.
+    private(set) var treeRevision = 0
+    /// Bookkeeping only (no view shows it), so it is not published.
+    private var treeLoadingPaths: Set<String> = []
 
     // MARK: Selection / clipboard / rename
-    @Published private(set) var selection: Set<String> = []
+    @Published private(set) var selection: Set<String> = [] {
+        didSet {
+            selectionDigestCache = nil
+            selectionRevision &+= 1
+        }
+    }
+    /// Bumped on every selection change, so the file lists can tell "selection unchanged"
+    /// without walking a large selection on each unrelated update.
+    private(set) var selectionRevision = 0
+    /// The selection resolved once per selection or listing change. View bodies read it on
+    /// every update; it used to be re-sorted and re-summed each time.
+    private var selectionDigestCache: SelectionDigest?
     @Published private(set) var clipboard: FileClipboard?
     @Published private(set) var osClipboardHasFiles = false
     @Published private(set) var renamingPath: String?
@@ -80,6 +102,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var pendingCompression: PendingCompression?
     @Published var pendingTransfer: PendingTransfer?
     @Published var propertiesTarget: PropertiesTarget?
+    @Published var passwordRequest: ArchivePasswordRequest?
+    private var activeArchiveCancellation: ArchiveCancellation?
     @Published private(set) var operation: OpProgress?
     private var activeOperationHandle: ProcessHandle?
     @Published private(set) var undoStack: [UndoEntry] = []
@@ -90,11 +114,13 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private var focusSerial = 0
 
     @MainActor
-    init(prefs: AppPreferences? = nil, fs: FileSystemService = FileSystemService(), cloud: CloudService = CloudService()) {
+    init(prefs: AppPreferences? = nil, fs: FileSystemService = FileSystemService(), cloud: CloudService = CloudService(),
+         archives: ArchiveService = .shared) {
         let prefs = prefs ?? AppPreferences.shared
         self.prefs = prefs
         self.fs = fs
         self.cloud = cloud
+        self.archives = archives
         self.homeDir = fs.homeDirectory
 
         var initialTabs: [Tab] = [Tab(path: PathUtils.home)]
@@ -103,7 +129,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
         var initialTree: Set<String> = []
 
         if prefs.value.restoreSession, let session = prefs.value.lastSession, !session.tabs.isEmpty {
-            let validTabs = session.tabs.filter { $0.path == PathUtils.home || fs.isDirectory($0.path) }
+            let validTabs = session.tabs.filter {
+                $0.path == PathUtils.home || fs.isDirectory($0.path) || archives.location(for: $0.path) != nil
+            }
             if !validTabs.isEmpty {
                 initialTabs = validTabs
                 let targetIdx = min(max(0, session.activeTabIndex), validTabs.count - 1)
@@ -119,7 +147,14 @@ final class ExplorerModel: ObservableObject, Identifiable {
         treeExpandedPaths = initialTree
 
         // Windows share preferences: forward changes, and re-sort when a list setting moves.
-        prefs.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        // Only settings a view displays: session snapshots and column widths are saved on
+        // every navigation / column drag and must not redraw every window.
+        prefs.$value
+            .map(\.displayedSettings)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &bag)
         prefs.$value
             .map { ItemOrdering.Settings(showHidden: $0.showHidden, sortKey: $0.sortKey,
                                          sortDirection: $0.sortDirection, groupBy: $0.groupBy) }
@@ -155,6 +190,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     var recents: [String] { prefs.value.recents }
     var theme: AppThemeID { prefs.value.theme }
     var appearance: AppAppearance { prefs.value.appearance }
+    var transparency: AppTransparency { prefs.value.transparency }
     var iconTheme: IconThemeID { prefs.value.iconTheme }
     var customThemePath: String? { prefs.value.customIconThemePath }
     var customThemeName: String {
@@ -170,14 +206,20 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func setTheme(_ theme: AppThemeID) {
         guard prefs.value.theme != theme else { return }
         prefs.value.theme = theme
-        ThemeManager.apply(theme: theme, appearance: prefs.value.appearance)
+        ThemeManager.apply(theme: theme, appearance: prefs.value.appearance, transparency: prefs.value.transparency)
         if let icons = theme.matchingIconTheme, prefs.value.iconTheme != .custom { setIconTheme(icons) }
     }
 
     func setAppearance(_ appearance: AppAppearance) {
         guard prefs.value.appearance != appearance else { return }
         prefs.value.appearance = appearance
-        ThemeManager.apply(theme: prefs.value.theme, appearance: appearance)
+        ThemeManager.apply(theme: prefs.value.theme, appearance: appearance, transparency: prefs.value.transparency)
+    }
+
+    func setTransparency(_ transparency: AppTransparency) {
+        guard prefs.value.transparency != transparency else { return }
+        prefs.value.transparency = transparency
+        ThemeManager.apply(theme: prefs.value.theme, appearance: prefs.value.appearance, transparency: transparency)
     }
 
     func setIconTheme(_ theme: IconThemeID) {
@@ -261,10 +303,23 @@ final class ExplorerModel: ObservableObject, Identifiable {
     var isHome: Bool { currentPath == PathUtils.home }
     var activeTab: Tab { tabs.first { $0.id == activeTabID } ?? tabs[0] }
     /// Selected items in display order. Called from view bodies, so it must not scan the folder.
-    var selectedItems: [FileItem] { selection.compactMap { indexByPath[$0] }.sorted().map { visibleItems[$0] } }
+    var selectedItems: [FileItem] { selectionDigest.items }
+    /// Selected items plus the totals the status and command bars show, computed in one pass.
+    var selectionDigest: SelectionDigest {
+        if let cached = selectionDigestCache { return cached }
+        let resolved = SelectionDigest(items: selection.compactMap { indexByPath[$0] }.sorted().map { visibleItems[$0] })
+        selectionDigestCache = resolved
+        return resolved
+    }
     /// The visible item at `path`, if any.
     func item(at path: String) -> FileItem? { indexByPath[path].map { visibleItems[$0] } }
-    var canPaste: Bool { !isHome && (clipboard != nil || osClipboardHasFiles) }
+    var isInArchive: Bool { archiveLocation != nil }
+    var canPaste: Bool { !isHome && !isInArchive && (clipboard != nil || osClipboardHasFiles) }
+    /// Commands that change the current folder (new, rename, delete, cut) need a real one.
+    var canModifyContents: Bool { !isHome && !isInArchive }
+
+    private static let readOnlyArchiveMessage = "Archives are read-only. Extract the items to change them."
+    private static let archivePreviewBytes = 64 * 1024
 
     // MARK: - Lifecycle
 
@@ -297,7 +352,13 @@ final class ExplorerModel: ObservableObject, Identifiable {
         }
 
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            .sink { [weak self] _ in self?.saveSession() }.store(in: &bag)
+            .sink { [weak self] _ in
+                self?.saveSession()
+                self?.archives.purgeTemporaryFiles(includingCurrent: true)
+            }.store(in: &bag)
+        // Files opened from archives in an earlier run that didn't exit cleanly.
+        let archives = archives
+        Task.detached(priority: .utility) { archives.purgeTemporaryFiles(includingCurrent: false) }
     }
 
     private func loadLocations() {
@@ -365,6 +426,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
             isLoading = false; loadError = nil
             return
         }
+        if let location = archives.location(for: path) {
+            loadArchive(location, password: nil)
+            return
+        }
         isLoading = true
         loadError = nil
         let fs = fs, settings = settings
@@ -383,6 +448,50 @@ final class ExplorerModel: ObservableObject, Identifiable {
             case .failure(let error): self.fail(error)
             }
         }
+    }
+
+    /// Lists a folder inside an archive. The archive is parsed by the built-in engine on a
+    /// background thread; nothing is unpacked to disk.
+    private func loadArchive(_ location: ArchiveLocation, password: String?) {
+        isLoading = true
+        loadError = nil
+        let archives = archives, settings = settings
+        loadTask = Task { [weak self] in
+            let result = await Self.archiveWork { Loaded.make(try archives.list(location, password: password), settings) }
+            guard let self, !Task.isCancelled else { return }
+            switch result {
+            case .success(let loaded):
+                self.apply(loaded)
+            case .failure(let error) where error.code == .passwordRequired || error.code == .wrongPassword:
+                self.setLayout(.empty)
+                self.isLoading = false
+                self.askPassword(
+                    for: location.archivePath, isRetry: password != nil,
+                    onCancel: { [weak self] in self?.leaveArchive(location) },
+                    retry: { [weak self] entered in self?.loadArchive(location, password: entered) })
+            case .failure(let error):
+                self.fail(FileOpError(error.message))
+            }
+        }
+    }
+
+    /// Runs archive work off the main thread and keeps the engine's typed error.
+    private static func archiveWork<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async -> Result<T, ArchiveError> {
+        await Task.detached(priority: .userInitiated) { () -> Result<T, ArchiveError> in
+            do {
+                return .success(try work())
+            } catch let error as ArchiveError {
+                return .failure(error)
+            } catch {
+                return .failure(ArchiveError.io((error as NSError).localizedDescription))
+            }
+        }.value
+    }
+
+    /// Password prompt was dismissed while opening an archive: go back to where the user came from.
+    private func leaveArchive(_ location: ArchiveLocation) {
+        guard currentPath == location.path else { return }
+        if canGoBack { goBack() } else { navigate(to: PathUtils.parent(location.archivePath), replace: true) }
     }
 
     /// Items plus their sorted/grouped layout, computed together off the main thread.
@@ -414,6 +523,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         visibleItems = loaded.visible
         sections = loaded.sections
         indexByPath = loaded.indexByPath
+        selectionDigestCache = nil
         listVersion += 1
     }
 
@@ -475,25 +585,27 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     private func show(_ path: String, select: String? = nil) {
         currentPath = path
+        archiveLocation = path == PathUtils.home ? nil : archives.location(for: path)
         selection = select.map { [$0] } ?? []
         pendingSelectPath = select
         renamingPath = nil
         isAddressEditing = false
         cancelSearch(reload: false)
         load(path)
-        if path == PathUtils.home {
-            watcher.stop()
+        if path == PathUtils.home || archiveLocation != nil {
+            watcher.stop()                       // an archive's contents don't change underneath us
         } else {
             watcher.watch(path: path)
         }
-        syncTreeToOpenedFolder(path)
+        // Inside an archive the tree follows the folder that holds the archive file.
+        syncTreeToOpenedFolder(archiveLocation.map { PathUtils.parent($0.archivePath) } ?? path)
         scheduleSessionSave()
     }
 
     /// From search results: opens the original folder location and selects the target file.
     func openOriginalLocation(for path: String) {
         let parent = PathUtils.parent(path)
-        guard fs.isDirectory(parent) else { return }
+        guard fs.isDirectory(parent) || archives.location(for: parent) != nil else { return }
         cancelSearch(reload: false)
         navigate(to: parent, select: path)
     }
@@ -525,6 +637,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func navigateTyped(_ text: String) {
         let path = PathUtils.resolveTyped(text, homeDir: homeDir, currentPath: currentPath)
         if fs.isDirectory(path) { navigate(to: path) }
+        else if archives.location(for: path) != nil { navigate(to: path) }      // an archive, or a folder inside one
         else if fs.exists(path) { navigate(to: PathUtils.parent(path)); selection = [path] }
         else { flash("Can't find \"\(PathUtils.basename(path))\". Check the spelling and try again.") }
         isAddressEditing = false
@@ -624,9 +737,38 @@ final class ExplorerModel: ObservableObject, Identifiable {
     // MARK: - Opening
 
     func openItem(_ item: FileItem) {
+        if isInArchive {
+            // Folders open in place; a file is unpacked to a private temporary copy first.
+            if item.opensAsFolder { navigate(to: item.path) } else { openArchiveEntry(item.path, password: nil) }
+            return
+        }
         recordRecent(item.path)
         if item.opensAsFolder { navigate(to: item.path) }
+        else if ArchiveService.isArchiveName(item.name) { navigate(to: item.path) }     // browse it like a folder
         else if let error = SystemActions.open(item.path) { flash(error) }
+    }
+
+    /// Opens a file that lives inside an archive: nested archives are browsed in this window,
+    /// anything else goes to its default app.
+    private func openArchiveEntry(_ path: String, password: String?) {
+        guard let location = archives.location(for: path) else { return }
+        let archives = archives
+        isLoading = true
+        Task { [weak self] in
+            let result = await Self.archiveWork { try archives.materialize(location, password: password) }
+            guard let self else { return }
+            self.isLoading = false
+            switch result {
+            case .success(let copy):
+                if ArchiveService.isArchiveName(PathUtils.basename(copy)) { self.navigate(to: copy) }
+                else if let error = SystemActions.open(copy) { self.flash(error) }
+            case .failure(let error) where error.code == .passwordRequired || error.code == .wrongPassword:
+                self.askPassword(for: location.archivePath, isRetry: password != nil, onCancel: nil,
+                                 retry: { [weak self] entered in self?.openArchiveEntry(path, password: entered) })
+            case .failure(let error):
+                self.flash(error.message)
+            }
+        }
     }
 
     func openSelection() {
@@ -637,14 +779,17 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func openWithSelection() {
         guard let first = selection.first else { return }
+        guard !isInArchive else { flash("Extract the file first to choose an app for it."); return }
         Task { if let error = await SystemActions.openWith(first) { flash(error) } }
     }
 
     func revealInFinder(_ path: String? = nil) {
-        SystemActions.reveal(path ?? selection.first ?? currentPath)
+        // Finder can't show the inside of an archive; reveal the archive file instead.
+        SystemActions.reveal(archiveLocation?.archivePath ?? path ?? selection.first ?? currentPath)
     }
 
     func openTerminal(at path: String? = nil) {
+        guard !isInArchive else { flash("A terminal can't be opened inside an archive."); return }
         let target = path ?? currentPath
         SystemActions.openInTerminal(target == PathUtils.home ? homeDir : target)
     }
@@ -655,7 +800,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
         flash("Path copied")
     }
 
-    func share(from view: NSView) { SystemActions.share(Array(selection), relativeTo: view) }
+    func share(from view: NSView) {
+        guard !isInArchive else { flash("Extract the items first to share them."); return }
+        SystemActions.share(Array(selection), relativeTo: view)
+    }
 
     // MARK: - Clipboard
 
@@ -663,6 +811,14 @@ final class ExplorerModel: ObservableObject, Identifiable {
         let paths = Array(selection)
         guard !paths.isEmpty else { return }
         clipboard = FileClipboard(paths: paths, mode: .copy)
+        if isInArchive {
+            // These items exist only inside the archive, so other apps can't paste them;
+            // pasting into a folder of this app extracts them.
+            SystemActions.clearPasteboard()
+            osClipboardHasFiles = false
+            flash("Copied. Paste into a folder to extract.")
+            return
+        }
         osClipboardHasFiles = true
         SystemActions.writeFiles(paths)
     }
@@ -670,6 +826,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func cutSelection() {
         let paths = Array(selection)
         guard !paths.isEmpty else { return }
+        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         clipboard = FileClipboard(paths: paths, mode: .cut)
         osClipboardHasFiles = true
         // Other apps have no "cut"; pasting there behaves like a copy.
@@ -678,6 +835,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func paste() {
         guard !isHome else { return }
+        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         // The OS pasteboard is the source of truth, so files copied in Finder paste here too.
         // Our own clipboard only upgrades a paste of our own cut to a move.
         let os = SystemActions.readFiles()
@@ -706,6 +864,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     /// False for drops that can't do anything (onto itself, move into the same folder).
     func canAccept(sources: [String], destination: String, op: OpKind) -> Bool {
         guard destination != PathUtils.home, !sources.isEmpty else { return false }
+        guard archives.location(for: destination) == nil else { return false }      // archives are read-only
         let dest = PathUtils.standardized(destination)
         for src in sources.map(PathUtils.standardized) {
             if PathUtils.isInside(dest, root: src) { return false }
@@ -716,6 +875,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func performTransfer(_ sources: [String], to destination: String, op: OpKind, clearCut: Bool = false) {
         guard !sources.isEmpty, destination != PathUtils.home else { return }
+        guard archives.location(for: destination) == nil else { flash(Self.readOnlyArchiveMessage); return }
+        if let location = archives.location(for: sources[0]), !location.isRoot {
+            // The sources live inside an archive: "copying" them means extracting.
+            extractEntries(sources, to: destination)
+            return
+        }
         let conflicts = fs.conflicts(sources: sources, destination: destination)
         if conflicts.isEmpty {
             runTransfer(sources, destination, op, .keepBoth, clearCut)
@@ -740,10 +905,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
         let sink = progressSink()
         Task { [weak self] in
             let result = await self?.background { try fs.transfer(op, sources: sources, to: destination, policy: policy, progress: sink) }
-            guard let self, let result else { return }
+            guard let self, let outcome = result else { return }
             self.operation = nil
             if clearCut { self.clipboard = nil; self.osClipboardHasFiles = false; SystemActions.clearPasteboard() }
-            switch result {
+            switch outcome {
             case .failure(let error): self.flash(error.message)
             case .success(let done) where !done.moves.isEmpty:
                 self.record(op == .move ? .move(done.moves) : .copy(created: done.moves.map(\.to)))
@@ -787,6 +952,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func beginRename(_ path: String? = nil) {
         guard let target = path ?? (selection.count == 1 ? selection.first : nil) else { return }
+        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         selection = [target]
         renamingPath = target
     }
@@ -817,6 +983,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     private func create(_ name: String, _ make: @escaping @Sendable (FileSystemService, String, String) throws -> FileItem) {
         guard !isHome else { flash("Can't create items on the Home page"); return }
+        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         let fs = fs, dir = currentPath
         Task { [weak self] in
             guard let result = await self?.background({ try make(fs, dir, name) }) else { return }
@@ -833,6 +1000,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func deleteSelection() {
         let paths = Array(selection)
         guard !paths.isEmpty else { return }
+        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         let fs = fs
         Task { [weak self] in
             guard let result = await self?.background({ fs.trash(paths) }), let self else { return }
@@ -852,6 +1020,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func cancelOperation() {
         activeOperationHandle?.cancel()
         activeOperationHandle = nil
+        activeArchiveCancellation?.cancel()
+        activeArchiveCancellation = nil
         operation = nil
         refresh()
     }
@@ -859,6 +1029,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func compressSelection() {
         let paths = Array(selection)
         guard !paths.isEmpty, !isHome else { return }
+        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         let first = paths[0]
         let parent = PathUtils.parent(first)
         guard paths.allSatisfy({ PathUtils.parent($0) == parent }) else {
@@ -909,8 +1080,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
             guard let self else { return }
             self.activeOperationHandle = nil
             self.operation = nil
-            guard let result else { return }
-            switch result {
+            guard let outcome = result else { return }
+            switch outcome {
             case .failure(let error):
                 if error.message != "Compression cancelled." {
                     self.flash(error.message)
@@ -922,20 +1093,105 @@ final class ExplorerModel: ObservableObject, Identifiable {
         }
     }
 
+    /// "Extract All": every selected archive goes into its own new folder next to it. Inside an
+    /// archive, the selected items (or everything shown) go to a folder the user picks.
     func extractSelection() {
-        let archives = selectedItems.filter { $0.ext == "zip" }
-        guard !archives.isEmpty else { flash("Select a .zip archive to extract"); return }
-        operation = OpProgress(op: .extract, done: 0, total: archives.count, name: "")
-        let fs = fs, dir = currentPath
-        Task { [weak self] in
-            for (index, archive) in archives.enumerated() {
-                let result = await self?.background({ try fs.extractZip(archive.path, into: dir) })
-                if case .failure(let error)? = result { self?.flash(error.message) }
-                self?.operation = OpProgress(op: .extract, done: index + 1, total: archives.count, name: archive.name)
-            }
-            self?.operation = nil
-            self?.refresh()
+        if let location = archiveLocation {
+            let chosen = selection.isEmpty ? visibleItems.map(\.path) : Array(selection)
+            guard !chosen.isEmpty else { flash("Nothing to extract"); return }
+            let suggested = PathUtils.parent(location.archivePath)
+            guard let destination = SystemActions.chooseFolder(startingAt: suggested, prompt: "Extract") else { return }
+            extractEntries(chosen, to: destination)
+            return
         }
+        let chosen = selectedItems.filter { !$0.isDirectory && ArchiveService.isArchiveName($0.name) }.map(\.path)
+        guard !chosen.isEmpty else { flash("Select a ZIP, 7Z, RAR, TAR, TAR.GZ or ISO file to extract"); return }
+        extractArchives(chosen, into: currentPath)
+    }
+
+    private func extractArchives(_ archivePaths: [String], into destination: String) {
+        guard let first = archivePaths.first else { return }
+        let rest = Array(archivePaths.dropFirst())
+        runExtraction(archivePath: first, innerPaths: nil, destination: destination, wrapInFolder: true, password: nil) { [weak self] in
+            self?.extractArchives(rest, into: destination)
+        }
+    }
+
+    /// Extracts items that live inside one archive into a real folder.
+    private func extractEntries(_ paths: [String], to destination: String) {
+        guard let first = paths.first, let location = archives.location(for: first) else { return }
+        let inner = paths.compactMap { archives.location(for: $0) }
+            .filter { $0.archivePath == location.archivePath && !$0.isRoot }
+            .map(\.innerPath)
+        guard !inner.isEmpty else { return }
+        runExtraction(archivePath: location.archivePath, innerPaths: inner, destination: destination,
+                      wrapInFolder: false, password: nil, finished: nil)
+    }
+
+    /// One extraction with progress, cancel, password prompt and undo. `finished` runs when
+    /// this archive is done with, whatever the outcome, so a queue can move on.
+    private func runExtraction(archivePath: String, innerPaths: [String]?, destination: String, wrapInFolder: Bool,
+                               password: String?, finished: (@MainActor () -> Void)?) {
+        let cancellation = ArchiveCancellation()
+        activeArchiveCancellation = cancellation
+        operation = OpProgress(op: .extract, done: 0, total: 1, name: PathUtils.basename(archivePath))
+        let archives = archives
+        let sink = progressSink()
+        Task { [weak self] in
+            let result = await Self.archiveWork {
+                try archives.extract(archivePath: archivePath, innerPaths: innerPaths, to: destination, wrapInFolder: wrapInFolder,
+                                     password: password, cancellation: cancellation, progress: sink)
+            }
+            guard let self else { return }
+            if self.activeArchiveCancellation === cancellation { self.activeArchiveCancellation = nil }
+            self.operation = nil
+            switch result {
+            case .success(let summary):
+                if !summary.created.isEmpty { self.record(.copy(created: summary.created)) }
+                if let first = summary.created.first, PathUtils.parent(first) == self.currentPath { self.pendingSelectPath = first }
+                if summary.skipped > 0 {
+                    self.flash("\(summary.skipped) item\(summary.skipped == 1 ? " was" : "s were") skipped for safety (unsafe path or link).")
+                }
+                FileIndexWorker.shared.invalidateFolderStats(for: destination)
+                self.refresh()
+                finished?()
+            case .failure(let error) where error.code == .passwordRequired || error.code == .wrongPassword:
+                self.askPassword(
+                    for: archivePath, isRetry: password != nil,
+                    onCancel: { finished?() },
+                    retry: { [weak self] entered in
+                        self?.runExtraction(archivePath: archivePath, innerPaths: innerPaths, destination: destination,
+                                            wrapInFolder: wrapInFolder, password: entered, finished: finished)
+                    })
+            case .failure(let error):
+                if error.code != .cancelled { self.flash(error.message) }
+                self.refresh()
+                finished?()
+            }
+        }
+    }
+
+    // MARK: Archive passwords
+
+    private func askPassword(for archivePath: String, isRetry: Bool, onCancel: (@MainActor () -> Void)?,
+                             retry: @escaping @MainActor (String) -> Void) {
+        passwordRequest = ArchivePasswordRequest(archiveName: PathUtils.basename(archivePath), isRetry: isRetry,
+                                                 onSubmit: retry, onCancel: onCancel)
+    }
+
+    /// Called by the password sheet. The password is handed to the engine and kept only in
+    /// memory while the archive stays open; it is never written to preferences or logs.
+    func submitArchivePassword(_ password: String) {
+        guard let request = passwordRequest else { return }
+        passwordRequest = nil
+        guard !password.isEmpty else { request.onCancel?(); return }
+        request.onSubmit(password)
+    }
+
+    func cancelArchivePassword() {
+        guard let request = passwordRequest else { return }
+        passwordRequest = nil
+        request.onCancel?()
     }
 
     // MARK: - Search
@@ -964,6 +1220,17 @@ final class ExplorerModel: ObservableObject, Identifiable {
         isLoading = true
         selection = []
         let root = currentPath, settings = settings
+        if let location = archiveLocation {
+            // The archive's index is already in memory, so searching it never touches the disk.
+            let archives = archives
+            searchTask = Task { [weak self] in
+                let results = await Task.detached(priority: .userInitiated) { archives.search(location, query: query) }.value
+                let loaded = Loaded.make(results, settings)
+                guard let self, !Task.isCancelled else { return }
+                self.apply(loaded)
+            }
+            return
+        }
         searchTask = Task { [weak self] in
             let results = await FileIndexWorker.shared.search(root: root, query: query)
             let loaded = Loaded.make(results, settings)
@@ -979,7 +1246,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         isSearchResults = false
         if reload && was {
             load(currentPath)
-            if currentPath != PathUtils.home {
+            if currentPath != PathUtils.home && !isInArchive {
                 watcher.watch(path: currentPath)
             }
         }
@@ -1030,11 +1297,11 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func setPreviewWidth(_ width: Double) {
-        prefs.value.previewWidth = min(Prefs.previewRange.upperBound, max(Prefs.previewRange.lowerBound, width.rounded()))
+        prefs.value.previewWidth = Prefs.clampedPreviewWidth(width)
     }
 
     func setSidebarWidth(_ width: Double) {
-        prefs.value.sidebarWidth = min(Prefs.sidebarRange.upperBound, max(Prefs.sidebarRange.lowerBound, width.rounded()))
+        prefs.value.sidebarWidth = Prefs.clampedSidebarWidth(width)
     }
 
     // MARK: - Sidebar: pins, categories, recents
@@ -1089,6 +1356,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func recordRecent(_ path: String) {
         guard path != PathUtils.home else { return }
+        // Items inside an archive aren't files on disk, so they can't be reopened from Recent.
+        if let location = archives.location(for: path), !location.isRoot { return }
         prefs.value.recents = Array(([path] + prefs.value.recents.filter { $0 != path }).prefix(Prefs.maxRecents))
     }
 
@@ -1212,17 +1481,45 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     /// Reading the properties pane/dialog needs the filesystem; exposed so views don't build services.
     func loadProperties(_ path: String) async -> PropertyInfo? {
+        if let location = archives.location(for: path), !location.isRoot {
+            let archives = archives
+            return await Task.detached(priority: .userInitiated) { () -> PropertyInfo? in
+                guard let item = archives.item(at: location) else { return nil }
+                return PropertyInfo(
+                    name: item.name, path: item.path, parent: PathUtils.parent(item.path),
+                    isDirectory: item.isDirectory, isSymbolicLink: false, symlinkTarget: nil,
+                    size: item.size, created: item.created, modified: item.modified, accessed: 0,
+                    mode: item.isDirectory ? "dr-xr-xr-x" : "-r--r--r--",
+                    kind: item.kind, typeLabel: FileKinds.label(for: item))
+            }.value
+        }
         let fs = fs
         if case .success(let info) = await background({ try fs.properties(path) }) { return info }
         return nil
     }
 
     func loadFolderSize(_ path: String) async -> FolderSize? {
+        if let location = archives.location(for: path), !location.isRoot {
+            let archives = archives
+            return await Task.detached(priority: .utility) { archives.totals(location) }.value
+        }
         let fs = fs
         return await Task.detached(priority: .utility) { fs.folderSize(path) }.value
     }
 
     func loadTextPreview(_ path: String) async -> String? {
+        if let location = archives.location(for: path), !location.isRoot {
+            // Streamed straight out of the archive into memory; encrypted or costly entries show no preview.
+            let archives = archives
+            let limit = Self.archivePreviewBytes
+            let result = await Self.archiveWork { () -> String? in
+                guard archives.canPreviewCheaply(location) else { return nil }
+                let bytes = try archives.readPrefix(location, maxBytes: limit, password: nil)
+                return bytes.contains(0) ? nil : String(decoding: bytes, as: UTF8.self)
+            }
+            if case .success(let text) = result { return text }
+            return nil
+        }
         let fs = fs
         if case .success(let text) = await background({ try fs.readTextPreview(path) }) { return text }
         return nil
@@ -1263,6 +1560,8 @@ final class WindowRegistry {
         let folders = paths.map { path -> String in
             var isDir: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+            // Archives open like folders; any other file opens the folder that holds it.
+            if exists && !isDir.boolValue && ArchiveService.isArchiveName(PathUtils.basename(path)) { return path }
             return exists && !isDir.boolValue ? PathUtils.parent(path) : path
         }
         guard let target = active ?? boxes.compactMap(\.model).last else { pending += folders; return }

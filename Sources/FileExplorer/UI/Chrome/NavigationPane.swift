@@ -7,7 +7,17 @@ struct NavigationPane: View {
 
     private var systemLinks: [QuickLink] { model.quickLinks }
 
+    private var treeContext: NavigationTreeContext {
+        NavigationTreeContext(
+            currentPath: model.currentPath,
+            treeRevision: model.treeRevision,
+            iconRevision: IconProvider.shared.themeRevision,
+            pinnedPaths: model.pinnedLinks.map(\.path)
+        )
+    }
+
     var body: some View {
+        let context = treeContext
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -18,10 +28,10 @@ struct NavigationPane: View {
                     )
                     if !model.quickAccessCollapsed {
                         ForEach(systemLinks, id: \.path) { link in
-                            QuickLinkNode(model: model, link: link, unpinnable: false)
+                            QuickLinkNode(model: model, context: context, link: link, unpinnable: false)
                         }
                         ForEach(model.pinnedLinks, id: \.path) { link in
-                            QuickLinkNode(model: model, link: link, unpinnable: true)
+                            QuickLinkNode(model: model, context: context, link: link, unpinnable: true)
                         }
                     }
 
@@ -40,10 +50,10 @@ struct NavigationPane: View {
                     )
                     if !model.thisPCCollapsed {
                         ForEach(model.drives, id: \.path) { drive in
-                            DriveTreeNode(model: model, drive: drive, detail: capacity(drive))
+                            DriveTreeNode(model: model, context: context, drive: drive, detail: capacity(drive))
                         }
                         ForEach(model.cloudRoots, id: \.root) { root in
-                            CloudRootNode(model: model, root: root)
+                            CloudRootNode(model: model, context: context, root: root)
                         }
                     }
                 }
@@ -73,6 +83,33 @@ struct NavigationPane: View {
     private func capacity(_ drive: DriveItem) -> String? {
         guard let total = drive.total, let free = drive.free else { return nil }
         return "\(Formatting.capacity(free)) free of \(Formatting.capacity(total))"
+    }
+}
+
+/// Everything a tree row draws that is not its own item. Tree rows hold the model as a plain
+/// reference (for actions) and this value (for drawing), so when the model publishes
+/// something the tree does not show (selection, status text, copy progress) SwiftUI sees
+/// unchanged inputs and skips every row instead of rebuilding the whole tree.
+private struct NavigationTreeContext: Equatable {
+    let currentPath: String
+    /// Changes when a folder is expanded, collapsed, or its children are (re)loaded.
+    let treeRevision: Int
+    /// Changes when the icon theme does.
+    let iconRevision: Int
+    let pinnedPaths: [String]
+}
+
+/// Children of an expanded tree node.
+private struct TreeChildren: View {
+    let model: ExplorerModel
+    let context: NavigationTreeContext
+    let children: [FileItem]
+    let depth: Int
+
+    var body: some View {
+        ForEach(children) { child in
+            FolderTreeNode(model: model, context: context, item: child, depth: depth)
+        }
     }
 }
 
@@ -117,12 +154,14 @@ private struct CollapsibleSectionHeader: View {
 
 private struct NavRow: View {
     @Environment(\.theme) private var theme
-    @ObservedObject var model: ExplorerModel
+    /// Used for actions only; the row does not observe it.
+    let model: ExplorerModel
     let name: String
     let path: String
     var image: NSImage?
     var symbol: String?
     let depth: Int
+    var selected = false
     var detail: String?
     var expandable = false
     var expanded = false
@@ -130,8 +169,6 @@ private struct NavRow: View {
 
     @State private var hovering = false
     @State private var dropTargeted = false
-
-    private var selected: Bool { model.currentPath == path }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -191,6 +228,7 @@ private struct NavRow: View {
         .dropDestination(for: URL.self, action: { urls, _ in drop(urls) }, isTargeted: { dropTargeted = $0 })
     }
 
+    @MainActor
     private func drop(_ urls: [URL]) -> Bool {
         let sources = urls.filter(\.isFileURL).map(\.path)
         guard !sources.isEmpty else { return false }
@@ -205,15 +243,15 @@ private struct NavRow: View {
 // MARK: - Drive Tree Node (This PC)
 
 private struct DriveTreeNode: View {
-    @ObservedObject var model: ExplorerModel
+    let model: ExplorerModel
+    let context: NavigationTreeContext
     let drive: DriveItem
     let detail: String?
 
-    private var path: String { drive.path }
-    private var isExpanded: Bool { model.isTreeExpanded(path) }
-    private var children: [FileItem]? { model.treeChildren[path] }
-
     var body: some View {
+        let path = drive.path
+        let isExpanded = model.isTreeExpanded(path)
+        let children = model.treeChildren[path]
         VStack(alignment: .leading, spacing: 0) {
             NavRow(
                 model: model,
@@ -222,6 +260,7 @@ private struct DriveTreeNode: View {
                 image: IconProvider.shared.icon(forVolume: path),
                 symbol: nil,
                 depth: 0,
+                selected: context.currentPath == path,
                 detail: detail,
                 expandable: children?.isEmpty != true,
                 expanded: isExpanded,
@@ -237,9 +276,7 @@ private struct DriveTreeNode: View {
             }
 
             if isExpanded, let children {
-                ForEach(children) { child in
-                    FolderTreeNode(model: model, item: child, depth: 1)
-                }
+                TreeChildren(model: model, context: context, children: children, depth: 1)
             }
         }
         .onAppear {
@@ -253,15 +290,15 @@ private struct DriveTreeNode: View {
 // MARK: - Folder Tree Node (Recursive)
 
 private struct FolderTreeNode: View {
-    @ObservedObject var model: ExplorerModel
+    let model: ExplorerModel
+    let context: NavigationTreeContext
     let item: FileItem
     let depth: Int
 
-    private var path: String { item.path }
-    private var isExpanded: Bool { model.isTreeExpanded(path) }
-    private var children: [FileItem]? { model.treeChildren[path] }
-
     var body: some View {
+        let path = item.path
+        let isExpanded = model.isTreeExpanded(path)
+        let children = model.treeChildren[path]
         VStack(alignment: .leading, spacing: 0) {
             NavRow(
                 model: model,
@@ -270,6 +307,7 @@ private struct FolderTreeNode: View {
                 image: isExpanded ? IconProvider.shared.folderOpenIcon : IconProvider.shared.folderIcon,
                 symbol: nil,
                 depth: depth,
+                selected: context.currentPath == path,
                 expandable: children?.isEmpty != true,
                 expanded: isExpanded,
                 onToggle: { model.toggleTreeExpanded(path) }
@@ -279,7 +317,7 @@ private struct FolderTreeNode: View {
                 Button("Open in new tab") { model.openInNewTab(path) }
                 Button("Open in new window") { WindowRegistry.shared.open([path]) }
                 Divider()
-                if !model.isPinned(path) && path != PathUtils.home {
+                if !context.pinnedPaths.contains(path) && path != PathUtils.home {
                     Button("Pin to Quick access") { model.pin(path) }
                 }
                 Divider()
@@ -288,9 +326,7 @@ private struct FolderTreeNode: View {
             }
 
             if isExpanded, let children {
-                ForEach(children) { child in
-                    FolderTreeNode(model: model, item: child, depth: depth + 1)
-                }
+                TreeChildren(model: model, context: context, children: children, depth: depth + 1)
             }
         }
         .onAppear {
@@ -304,16 +340,16 @@ private struct FolderTreeNode: View {
 // MARK: - Quick Link Node
 
 private struct QuickLinkNode: View {
-    @ObservedObject var model: ExplorerModel
+    let model: ExplorerModel
+    let context: NavigationTreeContext
     let link: QuickLink
     let unpinnable: Bool
 
-    private var path: String { link.path }
-    private var isFolder: Bool { path != PathUtils.home }
-    private var isExpanded: Bool { isFolder && model.isTreeExpanded(path) }
-    private var children: [FileItem]? { isFolder ? model.treeChildren[path] : nil }
-
     var body: some View {
+        let path = link.path
+        let isFolder = path != PathUtils.home
+        let isExpanded = isFolder && model.isTreeExpanded(path)
+        let children = isFolder ? model.treeChildren[path] : nil
         VStack(alignment: .leading, spacing: 0) {
             NavRow(
                 model: model,
@@ -322,6 +358,7 @@ private struct QuickLinkNode: View {
                 image: IconProvider.shared.quickLinkIcon(link),
                 symbol: nil,
                 depth: 0,
+                selected: context.currentPath == path,
                 expandable: isFolder && children?.isEmpty != true,
                 expanded: isExpanded,
                 onToggle: { model.toggleTreeExpanded(path) }
@@ -333,7 +370,7 @@ private struct QuickLinkNode: View {
                 Divider()
                 if unpinnable {
                     Button("Unpin from Quick access") { model.unpin(path) }
-                } else if !model.isPinned(path) && path != PathUtils.home {
+                } else if !context.pinnedPaths.contains(path) && path != PathUtils.home {
                     Button("Pin to Quick access") { model.pin(path) }
                 }
                 if isFolder {
@@ -344,9 +381,7 @@ private struct QuickLinkNode: View {
             }
 
             if isExpanded, let children {
-                ForEach(children) { child in
-                    FolderTreeNode(model: model, item: child, depth: 1)
-                }
+                TreeChildren(model: model, context: context, children: children, depth: 1)
             }
         }
         .onAppear {
@@ -360,14 +395,14 @@ private struct QuickLinkNode: View {
 // MARK: - Cloud Root Node
 
 private struct CloudRootNode: View {
-    @ObservedObject var model: ExplorerModel
+    let model: ExplorerModel
+    let context: NavigationTreeContext
     let root: CloudRoot
 
-    private var path: String { root.root }
-    private var isExpanded: Bool { model.isTreeExpanded(path) }
-    private var children: [FileItem]? { model.treeChildren[path] }
-
     var body: some View {
+        let path = root.root
+        let isExpanded = model.isTreeExpanded(path)
+        let children = model.treeChildren[path]
         VStack(alignment: .leading, spacing: 0) {
             NavRow(
                 model: model,
@@ -376,6 +411,7 @@ private struct CloudRootNode: View {
                 image: nil,
                 symbol: "cloud",
                 depth: 0,
+                selected: context.currentPath == path,
                 expandable: children?.isEmpty != true,
                 expanded: isExpanded,
                 onToggle: { model.toggleTreeExpanded(path) }
@@ -385,7 +421,7 @@ private struct CloudRootNode: View {
                 Button("Open in new tab") { model.openInNewTab(path) }
                 Button("Open in new window") { WindowRegistry.shared.open([path]) }
                 Divider()
-                if !model.isPinned(path) {
+                if !context.pinnedPaths.contains(path) {
                     Button("Pin to Quick access") { model.pin(path) }
                 }
                 Divider()
@@ -394,9 +430,7 @@ private struct CloudRootNode: View {
             }
 
             if isExpanded, let children {
-                ForEach(children) { child in
-                    FolderTreeNode(model: model, item: child, depth: 1)
-                }
+                TreeChildren(model: model, context: context, children: children, depth: 1)
             }
         }
         .onAppear {
@@ -455,7 +489,8 @@ private struct CategorySection: View {
 
             if !category.collapsed {
                 ForEach(category.paths, id: \.self) { path in
-                    NavRow(model: model, name: PathUtils.basename(path), path: path, image: IconProvider.shared.folderIcon, symbol: nil, depth: 0)
+                    NavRow(model: model, name: PathUtils.basename(path), path: path, image: IconProvider.shared.folderIcon,
+                           symbol: nil, depth: 0, selected: model.currentPath == path)
                         .contextMenu {
                             Button("Remove from category") { model.removeFromCategory(category.id, path: path) }
                         }

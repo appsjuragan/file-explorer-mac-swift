@@ -18,7 +18,7 @@ struct FileExplorerApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let prefs = AppPreferences.shared.value
-        ThemeManager.apply(theme: prefs.theme, appearance: prefs.appearance)
+        ThemeManager.apply(theme: prefs.theme, appearance: prefs.appearance, transparency: prefs.transparency)
         UpdateController.shared.checkOnLaunch()
         IconThemeManager.shared.ensureDefaultCustomTemplates()
     }

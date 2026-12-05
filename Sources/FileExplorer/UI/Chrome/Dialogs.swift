@@ -32,6 +32,57 @@ struct ConflictSheet: View {
     }
 }
 
+/// Asks for the password of an encrypted archive. The text lives in this view's state only
+/// until it is handed to the model; it is not echoed, logged or saved.
+struct ArchivePasswordSheet: View {
+    @ObservedObject var model: ExplorerModel
+    let request: ArchivePasswordRequest
+
+    @State private var password = ""
+    @FocusState private var isFieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "lock.fill").font(.system(size: 26)).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Password required").font(.system(size: 14, weight: .semibold))
+                    Text(request.archiveName).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            SecureField("Password", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit(submit)
+            if request.isRetry {
+                Label("That password didn't work. Try again.", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundStyle(.red)
+            }
+            Text("The password is used to read this archive and is not saved.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel") { model.cancelArchivePassword() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Unlock", action: submit)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(password.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear { isFieldFocused = true }
+    }
+
+    private func submit() {
+        guard !password.isEmpty else { return }
+        let entered = password
+        password = ""
+        model.submitArchivePassword(entered)
+    }
+}
+
 /// Properties dialog (⌘I).
 struct PropertiesSheet: View {
     @ObservedObject var model: ExplorerModel

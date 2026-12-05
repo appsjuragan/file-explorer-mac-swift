@@ -259,6 +259,7 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
     private var indexForPath: [String: IndexPath] = [:]
     private var lastVersion = -1
     private var lastTheme: AppThemeID?
+    private var lastSelectionRevision = -1
     private var style: GridStyle?
     private var grouped: Bool?
     private var suppress = false
@@ -326,7 +327,9 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         let layoutChanged = style == nil || newStyle != style || newGrouped != grouped
         if layoutChanged { applyLayout(newStyle, grouped: newGrouped) }
 
+        var reloaded = false
         if model.listVersion != lastVersion || model.theme != lastTheme || layoutChanged {
+            reloaded = true
             lastVersion = model.listVersion
             lastTheme = model.theme
             sections = model.sections
@@ -338,7 +341,11 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
             collection.reloadData()
             suppress = false
         }
-        syncSelection()
+        // See DetailsTable.sync: skip resolving the selection when nothing it depends on changed.
+        if reloaded || model.selectionRevision != lastSelectionRevision {
+            lastSelectionRevision = model.selectionRevision
+            syncSelection()
+        }
         syncRename()
     }
 
@@ -461,7 +468,9 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
     // MARK: Drag & drop
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-        URL(fileURLWithPath: sections[indexPath.section].items[indexPath.item].path) as NSURL
+        // Items inside an archive aren't files on disk, so there is nothing to hand to a drop target.
+        guard !model.isInArchive else { return nil }
+        return URL(fileURLWithPath: sections[indexPath.section].items[indexPath.item].path) as NSURL
     }
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo,

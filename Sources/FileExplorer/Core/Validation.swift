@@ -14,15 +14,6 @@ enum Validation {
         return name
     }
 
-    /// A member name from a zip listing. Rejects absolute paths and `..` components so an
-    /// archive can never write outside the extraction folder ("zip slip").
-    static func isSafeArchiveEntry(_ entry: String) -> Bool {
-        if entry.isEmpty || entry.contains("\0") || entry.hasPrefix("/") || entry.hasPrefix("~") {
-            return false
-        }
-        return !entry.split(separator: "/", omittingEmptySubsequences: true).contains("..")
-    }
-
     /// Only https URLs on hosts we expect are ever opened in the browser.
     static func isTrustedWebURL(_ url: URL, allowedHostSuffixes: [String]) -> Bool {
         guard url.scheme == "https", let host = url.host?.lowercased() else { return false }

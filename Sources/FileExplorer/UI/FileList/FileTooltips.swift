@@ -5,6 +5,15 @@ import UniformTypeIdentifiers
 
 enum FileTooltipHelper {
     static func tooltip(for item: FileItem) -> String {
+        if item.opensAsFolder, let location = ArchiveService.shared.location(for: item.path), !location.isRoot {
+            // A folder inside an archive: its totals come from the archive's index, not from disk.
+            let totals = ArchiveService.shared.totals(location)
+            return """
+            Total size: \(totals.map { Formatting.bytes($0.size) } ?? "Unknown")
+            Object count: \(totals.map { Formatting.grouped(Int64($0.files + $0.folders)) } ?? "Unknown")
+            Date modified: \(Formatting.dateTime(item.modified))
+            """
+        }
         if item.opensAsFolder {
             let stats = FileIndexWorker.shared.folderStats(for: item.path)
             let more = stats?.isComplete == false ? "+" : ""
@@ -27,7 +36,8 @@ enum FileTooltipHelper {
     /// Lets list cells warm the folder-stats cache for rows that are actually on screen,
     /// so the tooltip usually has numbers by the time it appears.
     static func prefetch(for item: FileItem) {
-        if item.opensAsFolder { FileIndexWorker.shared.prefetchStats(for: item.path) }
+        guard item.opensAsFolder, ArchiveService.shared.location(for: item.path) == nil else { return }
+        FileIndexWorker.shared.prefetchStats(for: item.path)
     }
 }
 

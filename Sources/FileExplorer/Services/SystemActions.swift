@@ -41,6 +41,20 @@ enum SystemActions {
         }
     }
 
+    /// Standard folder picker (destination for "Extract"). Returns nil when cancelled.
+    static func chooseFolder(startingAt directory: String, prompt: String) -> String? {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a destination folder"
+        panel.prompt = prompt
+        panel.directoryURL = URL(fileURLWithPath: directory, isDirectory: true)
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return url.path
+    }
+
     static func openWeb(_ url: URL) { NSWorkspace.shared.open(url) }
 
     static func openFullDiskAccessSettings() {

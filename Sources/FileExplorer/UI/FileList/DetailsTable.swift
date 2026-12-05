@@ -117,6 +117,8 @@ private final class GroupCell: NSTableCellView {
 
 /// Row whose selection uses the active theme's fill, outline and corner radius.
 private final class ThemedRowView: NSTableRowView {
+    static let reuseIdentifier = NSUserInterfaceItemIdentifier("ThemedRowView")
+
     /// Keeps cell text in the normal label color on the translucent fill.
     override var isEmphasized: Bool {
         get { false }
@@ -156,6 +158,7 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
     private var rowForPath: [String: Int] = [:]
     private var lastVersion = -1
     private var lastTheme: AppThemeID?
+    private var lastSelectionRevision = -1
     private var suppress = false
     private var editingPath: String?
     private var editCancelled = false
@@ -231,6 +234,7 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
             table.sizeToFit()
         }
 
+        var reloaded = false
         if model.listVersion != lastVersion || model.theme != lastTheme {
             lastVersion = model.listVersion
             lastTheme = model.theme
@@ -238,9 +242,15 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
             suppress = true
             table.reloadData()
             suppress = false
+            reloaded = true
         }
         syncSort()
-        syncSelection()
+        // `sync` runs on every model update (progress ticks included); resolving a large
+        // selection to rows each time is wasted work unless the selection or the rows changed.
+        if reloaded || model.selectionRevision != lastSelectionRevision {
+            lastSelectionRevision = model.selectionRevision
+            syncSelection()
+        }
         syncRename()
     }
 
@@ -331,7 +341,14 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
 
     /// Themes draw their own selection; the default theme keeps AppKit's row view.
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        ThemeManager.style.usesSystemListSelection ? nil : ThemedRowView()
+        guard !ThemeManager.style.usesSystemListSelection else { return nil }
+        // Recycle row views while scrolling instead of allocating one per row shown.
+        if let recycled = tableView.makeView(withIdentifier: ThemedRowView.reuseIdentifier, owner: nil) as? ThemedRowView {
+            return recycled
+        }
+        let rowView = ThemedRowView()
+        rowView.identifier = ThemedRowView.reuseIdentifier
+        return rowView
     }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
@@ -363,7 +380,7 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
                 let cell = tableView.makeView(withIdentifier: NameCell.id, owner: nil) as? NameCell ?? NameCell()
                 cell.identifier = NameCell.id
                 cell.item = item
-                cell.imageView?.image = IconProvider.shared.icon(for: item)
+                cell.imageView?.image = IconProvider.shared.listIcon(for: item)
                 cell.textField?.stringValue = item.name
                 FileTooltipHelper.prefetch(for: item)
                 let alpha: CGFloat = item.isHidden ? 0.55 : 1
@@ -433,6 +450,8 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard case .item(let item) = rows[row] else { return nil }
+        // Items inside an archive aren't files on disk, so there is nothing to hand to a drop target.
+        guard !model.isInArchive else { return nil }
         return URL(fileURLWithPath: item.path) as NSURL
     }
 

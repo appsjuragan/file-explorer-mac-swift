@@ -13,6 +13,12 @@ let package = Package(
         .executableTarget(
             name: "FileExplorer",
             path: "Sources/FileExplorer"
+        ),
+        // `swift test`: runs the archive engine against real ZIP / 7z / RAR / TAR / ISO files.
+        .testTarget(
+            name: "FileExplorerTests",
+            dependencies: ["FileExplorer"],
+            path: "Tests/FileExplorerTests"
         )
     ]
 )
