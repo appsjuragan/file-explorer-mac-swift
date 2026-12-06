@@ -21,9 +21,7 @@ struct TabStrip: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
             }
             IconButton(symbol: "plus", help: "New tab (⌘T)") {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    model.newTab()
-                }
+                model.newTab()
             }
             .foregroundStyle(theme.titleBarText ?? Color.primary)
             .shadow(color: theme.titleBarSheen ? .black.opacity(0.55) : .clear, radius: 1.5, y: 0.5)
@@ -74,9 +72,7 @@ private struct TabButton: View {
             Spacer(minLength: 4)
             if canClose {
                 Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        model.closeTab(tab.id)
-                    }
+                    model.closeTab(tab.id)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
@@ -110,26 +106,18 @@ private struct TabButton: View {
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onHover { hovering = $0 }
         .onTapGesture {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                model.setActiveTab(tab.id)
-            }
+            model.setActiveTab(tab.id)
         }
         .contextMenu {
             Button("Duplicate tab") {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                    model.setActiveTab(tab.id)
-                    model.duplicateActiveTab()
-                }
+                model.setActiveTab(tab.id)
+                model.duplicateActiveTab()
             }
             Button("Close tab") {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    model.closeTab(tab.id)
-                }
+                model.closeTab(tab.id)
             }.disabled(!canClose)
             Button("Close other tabs") {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    model.closeOtherTabs(keeping: tab.id)
-                }
+                model.closeOtherTabs(keeping: tab.id)
             }.disabled(!canClose)
         }
     }

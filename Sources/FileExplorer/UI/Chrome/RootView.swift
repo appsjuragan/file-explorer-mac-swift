@@ -24,6 +24,7 @@ struct RootView: View {
                     CommandBar(model: model)
                     AddressBar(model: model)
                 }
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.activeTabID)
                 .background {
                     ZStack(alignment: .top) {
                         theme.toolbar.gradient
