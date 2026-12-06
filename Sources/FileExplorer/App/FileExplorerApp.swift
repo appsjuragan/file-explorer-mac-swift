@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         WindowRegistry.shared.saveAllSessions()
         AppPreferences.shared.flush()
+        FolderViewStore.shared.flush()
         // Never leave the Mac without a file manager and desktop.
         if AppPreferences.shared.value.quitFinderWhileRunning { FinderReplacement.relaunchFinderWhileQuitting() }
     }

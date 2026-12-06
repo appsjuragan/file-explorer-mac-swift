@@ -259,6 +259,13 @@ extension Prefs {
 protocol PreferencesStoring {
     func load() -> Prefs
     func save(_ prefs: Prefs)
+    func saveAsync(_ prefs: Prefs)
+}
+
+extension PreferencesStoring {
+    func saveAsync(_ prefs: Prefs) {
+        save(prefs)
+    }
 }
 
 struct UserDefaultsPreferencesStore: PreferencesStoring {
@@ -277,7 +284,8 @@ struct UserDefaultsPreferencesStore: PreferencesStoring {
 }
 
 /// One shared instance for all windows, so a pinned folder or a new category shows up
-/// everywhere and windows never overwrite each other's settings. Saves are debounced.
+/// everywhere and windows never overwrite each other's settings. Saves are debounced and
+/// encoded off the main thread with redundant backups.
 @MainActor
 final class AppPreferences: ObservableObject {
     static let shared = AppPreferences()
@@ -289,22 +297,23 @@ final class AppPreferences: ObservableObject {
     private let store: PreferencesStoring
     private var saveTask: Task<Void, Never>?
 
-    init(store: PreferencesStoring = UserDefaultsPreferencesStore()) {
+    init(store: PreferencesStoring = ResilientPreferencesStore()) {
         self.store = store
         self.value = store.load()
     }
 
     func flush() {
         saveTask?.cancel()
+        saveTask = nil
         store.save(value)
     }
 
     private func scheduleSave() {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.store.save(self.value)
+            self.store.saveAsync(self.value)
         }
     }
 }

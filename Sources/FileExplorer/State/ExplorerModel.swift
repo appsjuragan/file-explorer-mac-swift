@@ -26,6 +26,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     let id = UUID()
     let homeDir: String
     let prefs: AppPreferences
+    let folderViews: FolderViewStore
     weak var window: NSWindow?
 
     private let fs: FileSystemService
@@ -115,10 +116,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private var focusSerial = 0
 
     @MainActor
-    init(prefs: AppPreferences? = nil, fs: FileSystemService = FileSystemService(), cloud: CloudService = CloudService(),
+    init(prefs: AppPreferences? = nil, folderViews: FolderViewStore? = nil, fs: FileSystemService = FileSystemService(), cloud: CloudService = CloudService(),
          archives: ArchiveService = .shared) {
         let prefs = prefs ?? AppPreferences.shared
+        let folderViews = folderViews ?? FolderViewStore.shared
         self.prefs = prefs
+        self.folderViews = folderViews
         self.fs = fs
         self.cloud = cloud
         self.archives = archives
@@ -161,7 +164,23 @@ final class ExplorerModel: ObservableObject, Identifiable {
                                          sortDirection: $0.sortDirection, groupBy: $0.groupBy) }
             .removeDuplicates()
             .dropFirst()
-            .sink { [weak self] settings in self?.recompute(settings) }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.recompute(self.settings)
+            }
+            .store(in: &bag)
+        folderViews.didChange
+            .filter { [weak self] change in
+                guard let self else { return false }
+                return FolderViewStore.normalize(self.currentPath) == change.path
+            }
+            .sink { [weak self] change in
+                guard let self else { return }
+                self.objectWillChange.send()
+                if change.orderingChanged {
+                    self.recompute(self.settings)
+                }
+            }
             .store(in: &bag)
 
         watcher.onChange = { [weak self] in
@@ -175,12 +194,25 @@ final class ExplorerModel: ObservableObject, Identifiable {
         watcher.stop()
     }
 
-    // MARK: - Settings (backed by shared preferences)
+    // MARK: - Settings (backed by shared preferences + per-folder views)
 
-    var viewMode: ViewMode { prefs.value.viewMode }
-    var sortKey: SortKey { prefs.value.sortKey }
-    var sortDirection: SortDirection { prefs.value.sortDirection }
-    var groupBy: GroupKey { prefs.value.groupBy }
+    private var defaultFolderView: FolderViewConfig {
+        FolderViewConfig(
+            viewMode: prefs.value.viewMode,
+            sortKey: prefs.value.sortKey,
+            sortDirection: prefs.value.sortDirection,
+            groupBy: prefs.value.groupBy
+        )
+    }
+
+    var currentFolderView: FolderViewConfig {
+        folderViews.view(for: currentPath, fallback: defaultFolderView)
+    }
+
+    var viewMode: ViewMode { currentFolderView.viewMode }
+    var sortKey: SortKey { currentFolderView.sortKey }
+    var sortDirection: SortDirection { currentFolderView.sortDirection }
+    var groupBy: GroupKey { currentFolderView.groupBy }
     var showHidden: Bool { prefs.value.showHidden }
     var previewOpen: Bool { prefs.value.previewOpen }
     var navigationPaneOpen: Bool { prefs.value.navigationPaneOpen }
@@ -284,6 +316,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         )
         prefs.value.lastSession = session
         prefs.flush()
+        folderViews.flush()
     }
 
     private var sessionSaveTask: Task<Void, Never>?
@@ -298,7 +331,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     private var settings: ItemOrdering.Settings {
-        ItemOrdering.Settings(showHidden: showHidden, sortKey: sortKey, sortDirection: sortDirection, groupBy: groupBy)
+        let view = currentFolderView
+        return ItemOrdering.Settings(showHidden: showHidden, sortKey: view.sortKey,
+                                     sortDirection: view.sortDirection, groupBy: view.groupBy)
     }
 
     var isHome: Bool { currentPath == PathUtils.home }
@@ -1386,12 +1421,24 @@ final class ExplorerModel: ObservableObject, Identifiable {
     // MARK: - View settings
 
     func setViewMode(_ mode: ViewMode) {
-        prefs.value.viewMode = mode
+        if isHome {
+            prefs.value.viewMode = mode
+        } else {
+            folderViews.update(path: currentPath, fallback: defaultFolderView) {
+                $0.viewMode = mode
+            }
+        }
         scheduleSessionSave()
     }
 
     func setGroupBy(_ key: GroupKey) {
-        prefs.value.groupBy = key
+        if isHome {
+            prefs.value.groupBy = key
+        } else {
+            folderViews.update(path: currentPath, fallback: defaultFolderView) {
+                $0.groupBy = key
+            }
+        }
         scheduleSessionSave()
     }
 
@@ -1408,17 +1455,34 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func setSortDirection(_ direction: SortDirection) {
-        prefs.value.sortDirection = direction
+        if isHome {
+            prefs.value.sortDirection = direction
+        } else {
+            folderViews.update(path: currentPath, fallback: defaultFolderView) {
+                $0.sortDirection = direction
+            }
+        }
         scheduleSessionSave()
     }
 
     /// Same key flips direction; a new key starts with the useful default
     /// (newest / largest first for date and size).
     func setSort(_ key: SortKey) {
-        if prefs.value.sortKey == key { prefs.value.sortDirection = prefs.value.sortDirection.toggled }
-        else {
-            prefs.value.sortKey = key
-            prefs.value.sortDirection = (key == .modified || key == .size) ? .descending : .ascending
+        if isHome {
+            if prefs.value.sortKey == key { prefs.value.sortDirection = prefs.value.sortDirection.toggled }
+            else {
+                prefs.value.sortKey = key
+                prefs.value.sortDirection = (key == .modified || key == .size) ? .descending : .ascending
+            }
+        } else {
+            folderViews.update(path: currentPath, fallback: defaultFolderView) { view in
+                if view.sortKey == key {
+                    view.sortDirection = view.sortDirection.toggled
+                } else {
+                    view.sortKey = key
+                    view.sortDirection = (key == .modified || key == .size) ? .descending : .ascending
+                }
+            }
         }
         scheduleSessionSave()
     }
@@ -1543,16 +1607,43 @@ final class ExplorerModel: ObservableObject, Identifiable {
         guard path != PathUtils.home, path.hasPrefix("/") else { return }
         let ancestors = PathUtils.ancestors(of: path)
         guard !ancestors.isEmpty else { return }
+
+        let missing = ancestors.filter { treeChildren[$0] == nil }
+        let needsExpand = ancestors.contains { !treeExpandedPaths.contains($0) }
+        guard needsExpand || !missing.isEmpty else { return }
+
+        if missing.isEmpty {
+            treeExpandedPaths.formUnion(ancestors)
+            return
+        }
+
+        let fs = fs
+        let showHidden = showHidden
         Task { [weak self] in
-            guard let self else { return }
-            for ancestor in ancestors {
-                self.treeExpandedPaths.insert(ancestor)
-                if self.treeChildren[ancestor] == nil {
-                    let children = await self.childFolders(of: ancestor)
-                    self.treeChildren[ancestor] = children
+            var loaded: [String: [FileItem]] = [:]
+            await withTaskGroup(of: (String, [FileItem]).self) { group in
+                for ancestor in missing {
+                    group.addTask {
+                        let children = Self.readChildFolders(of: ancestor, fs: fs, showHidden: showHidden)
+                        return (ancestor, children)
+                    }
+                }
+                for await (ancestor, children) in group {
+                    loaded[ancestor] = children
                 }
             }
+            guard let self else { return }
+            self.treeExpandedPaths.formUnion(ancestors)
+            for (ancestor, children) in loaded {
+                self.treeChildren[ancestor] = children
+            }
         }
+    }
+
+    private nonisolated static func readChildFolders(of path: String, fs: FileSystemService, showHidden: Bool) -> [FileItem] {
+        ((try? fs.readDirectory(path)) ?? [])
+            .filter { $0.opensAsFolder && (showHidden || !$0.isHidden) }
+            .sorted { ItemOrdering.compareNames($0, $1) < 0 }
     }
 
     /// Child folders for the navigation tree (respects showHidden, no app bundles).
@@ -1560,9 +1651,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         let fs = fs
         let showHidden = showHidden
         return await Task.detached(priority: .utility) {
-            ((try? fs.readDirectory(path)) ?? [])
-                .filter { $0.opensAsFolder && (showHidden || !$0.isHidden) }
-                .sorted { ItemOrdering.compareNames($0, $1) < 0 }
+            Self.readChildFolders(of: path, fs: fs, showHidden: showHidden)
         }.value
     }
 
