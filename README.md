@@ -25,9 +25,12 @@ File Explorer — written in **Swift / SwiftUI / AppKit** with no web runtime an
   [ARCHIVE_NOTES.md](ARCHIVE_NOTES.md) for format coverage and limits.
 - **Replace Finder** — on first run (and later under File Explorer › Replace Finder…) choose to send other
   apps' "Show in Finder" and opened folders here, start at login and stay ready in the background, index
-  the home folder for instant search, and optionally quit Finder while the app runs. Every choice is
-  opt-in and reversible. See [FINDER_REPLACEMENT_NOTES.md](FINDER_REPLACEMENT_NOTES.md) for what macOS
-  does and does not allow.
+  the home folder for instant search, and optionally quit Finder while the app runs. A mini browser
+  stands beside every app's Open and Save dialog and sends it to the folder you pick; folder windows
+  Finder opens by itself are brought into File Explorer. A menu bar switch goes back to Finder and
+  to File Explorer again at any time, and a permissions page brings every macOS prompt up in one pass.
+  Every choice is opt-in, per user and reversible. See
+  [FINDER_REPLACEMENT_NOTES.md](FINDER_REPLACEMENT_NOTES.md) for what macOS does and does not allow.
 - **Compress in place** — the macOS counterpart of NTFS compression (what `afsctool` and
   `ditto --hfsCompression` do), built into the app. Files keep their names and open in every app; the file
   system stores them compressed. Works on files and whole folders, and can be undone with

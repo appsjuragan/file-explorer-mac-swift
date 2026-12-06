@@ -88,7 +88,15 @@ Latest package: `File-Explorer-replace-Finder.zip` (contains everything listed h
 | `Sources/FileExplorer/Services/TransparentCompression.swift` | Compress / decompress in place |
 | `Sources/FileExplorer/Services/FinderReplacement.swift` | Default viewer, login item, Finder quit, memory relief |
 | `Sources/FileExplorer/Services/NameIndex.swift` | In-memory name index |
-| `Sources/FileExplorer/UI/Chrome/FinderReplacementSheet.swift` | First-run panel |
+| `Sources/FileExplorer/UI/Chrome/FinderReplacementSheet.swift` | First-run panel: choices, then permissions |
+| `Sources/FileExplorer/Services/Takeover/FinderTakeover.swift` | The switch between File Explorer and Finder; routes requests from other apps |
+| `Sources/FileExplorer/Services/Takeover/AccessibilitySupport.swift` | Accessibility permission, element wrapper, notification observer |
+| `Sources/FileExplorer/Services/Takeover/FileDialog.swift` | Finds other apps' Open/Save dialogs and steers them |
+| `Sources/FileExplorer/Services/Takeover/FinderWindowRedirect.swift` | Brings folder windows Finder opens into File Explorer |
+| `Sources/FileExplorer/Services/Takeover/SystemPermissions.swift` | The permissions the options need: state, prompts, System Settings pages |
+| `Sources/FileExplorer/UI/MiniBrowser/` | Mini browser panel shown beside Open/Save dialogs |
+| `Sources/FileExplorer/UI/Chrome/TakeoverStatusItem.swift` | Menu bar switch |
+| `Sources/FileExplorer/UI/Chrome/PermissionsChecklist.swift` | Permissions page |
 | `Tests/FileExplorerTests/*` | Archive, compression and index tests |
 | `scripts/build-dmg.sh`, `packaging/make-icon.sh`, `packaging/icon/*` | Installer and icon builds |
 

@@ -406,10 +406,18 @@ struct FileSystemService: Sendable {
     func readTextPreview(_ path: String, maxBytes: Int = 64 * 1024) throws -> String {
         let cap = min(max(1, maxBytes), 1024 * 1024)
         do {
-            let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+            let url = URL(fileURLWithPath: path)
+            let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             let data = try handle.read(upToCount: cap) ?? Data()
-            if data.contains(0) { throw FileOpError("Binary file") }
+            if data.contains(0) {
+                if url.pathExtension.lowercased() == "plist",
+                   let fullData = try? Data(contentsOf: url, options: .mappedIfSafe),
+                   let xml = PreviewSupport.plistXMLString(from: fullData, maxBytes: cap) {
+                    return xml
+                }
+                throw FileOpError("Binary file")
+            }
             return String(decoding: data, as: UTF8.self)
         } catch { throw FileOpError(wrapping: error) }
     }

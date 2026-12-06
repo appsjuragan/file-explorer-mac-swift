@@ -109,11 +109,47 @@ enum FinderReplacement {
         NSWorkspace.shared.openApplication(at: finderURL, configuration: configuration, completionHandler: nil)
     }
 
-    /// Shows a folder in Finder itself, whatever the default file viewer is.
+    // MARK: - Showing things in Finder itself
+
+    /// AppKit looks the file viewer up in the app's own defaults before the global ones, so
+    /// pinning Finder there keeps this app's own "Show in Finder" going to Finder while the
+    /// global setting points at this app. Call once at launch, before the first reveal.
+    static func pinOwnFileViewerToFinder() {
+        UserDefaults.standard.set(finderIdentifier, forKey: fileViewerKey as String)
+    }
+
+    /// True for a directory that is safe to hand to Finder as "open this". Packages (apps,
+    /// bundles) are directories too, but Finder would launch them, so they count as files.
+    static func isBrowsableFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return false
+        }
+        return !NSWorkspace.shared.isFilePackage(atPath: path)
+    }
+
+    /// Opens a folder window in Finder itself, whatever the default file viewer is.
     static func openInFinder(_ folder: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.open([folder], withApplicationAt: finderURL, configuration: configuration,
                                 completionHandler: nil)
+    }
+
+    /// Selects items in a Finder window. Never opens them: a file another app named is only
+    /// ever shown, not launched.
+    static func revealInFinder(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        RevealBounceGuard.record(paths)
+        NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
+    }
+
+    /// What Finder itself would do with a request to show these items: a folder opens, anything
+    /// else is selected in the folder that holds it.
+    static func showInFinder(_ paths: [String]) {
+        let folders = paths.filter { isBrowsableFolder($0) }
+        let others = paths.filter { !isBrowsableFolder($0) }
+        folders.forEach { openInFinder(URL(fileURLWithPath: $0, isDirectory: true)) }
+        revealInFinder(others)
     }
 
     /// For use while this app is quitting: a launch request made in-process could be dropped
@@ -124,6 +160,30 @@ enum FinderReplacement {
         process.arguments = ["-g", "-b", finderIdentifier]
         try? process.run()
     }
+}
+
+/// Remembers what this app just asked Finder to show. If macOS hands such a request back to
+/// this app (some other app or macOS version still treating it as the file viewer), it is
+/// recognised here and not passed on a second time, so a request can never bounce in a loop.
+@MainActor
+enum RevealBounceGuard {
+    /// Long enough for the round trip, short enough that a real request for the same item
+    /// a moment later is still honoured.
+    static let window: TimeInterval = 2
+    private static var sentAt: [String: Date] = [:]
+
+    static func record(_ paths: [String], now: Date = Date()) {
+        sentAt = sentAt.filter { now.timeIntervalSince($0.value) < window }
+        paths.forEach { sentAt[PathUtils.standardized($0)] = now }
+    }
+
+    /// True once for a path recorded within the window.
+    static func consume(_ path: String, now: Date = Date()) -> Bool {
+        guard let sent = sentAt.removeValue(forKey: PathUtils.standardized(path)) else { return false }
+        return now.timeIntervalSince(sent) < window
+    }
+
+    static func reset() { sentAt = [:] }
 }
 
 /// Keeps the resident app small: drops rebuildable caches when it goes idle and when macOS

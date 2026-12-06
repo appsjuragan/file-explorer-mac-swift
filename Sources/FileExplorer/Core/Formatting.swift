@@ -39,6 +39,24 @@ enum Formatting {
         return "~" + path.dropFirst(home.count)
     }
 
+    /// Media duration: "0:05", "3:42", "1:02:09".
+    static func duration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    /// Pixel dimensions: "1920 × 1080".
+    static func dimensions(width: Int, height: Int) -> String {
+        "\(width) × \(height)"
+    }
+
     private static let numberFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.numberStyle = .decimal

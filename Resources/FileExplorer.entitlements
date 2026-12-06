@@ -6,5 +6,9 @@
          unsigned-memory entitlements (the Electron build required both). -->
     <!-- Not sandboxed: a file manager must reach arbitrary paths. Access to protected
          folders is gated by macOS privacy prompts (TCC) / Full Disk Access instead. -->
+    <!-- Under the hardened runtime an app may only send Apple events with this entitlement.
+         Used for one target, Finder, and only after the user allows it (Automation prompt). -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
 </dict>
 </plist>

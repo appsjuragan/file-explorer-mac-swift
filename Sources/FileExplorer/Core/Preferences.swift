@@ -159,6 +159,22 @@ struct SavedSession: Codable, Equatable {
     }
 }
 
+/// What File Explorer takes over from Finder. Chosen in the "Replace Finder" panel and kept
+/// while the user is switched back to Finder, so switching to File Explorer again restores
+/// exactly this set.
+struct TakeoverOptions: Equatable {
+    /// "Show in Finder" in other apps and opened folders come to this app.
+    var routesFileViewerRequests = false
+    /// A mini browser appears beside other apps' Open and Save dialogs.
+    var showsDialogCompanion = false
+    /// Windows Finder opens by itself are moved into this app.
+    var redirectsFinderWindows = false
+    /// Finder is asked to quit while this app runs.
+    var quitsFinderWhileRunning = false
+
+    var isEmpty: Bool { self == TakeoverOptions() }
+}
+
 /// Everything remembered between launches. Decoding tolerates missing keys so older
 /// preference blobs keep working when fields are added.
 struct Prefs: Codable, Equatable {
@@ -193,6 +209,14 @@ struct Prefs: Codable, Equatable {
     var quitFinderWhileRunning = false
     /// Keep an in-memory index of file names in the home folder for instant search.
     var indexingEnabled = false
+    /// "Show in Finder" and opened folders are routed to this app (while not switched to Finder).
+    var routesFileViewerRequests = false
+    /// Show the mini browser beside other apps' Open and Save dialogs.
+    var showsDialogCompanion = false
+    /// Move windows that Finder opens by itself into this app.
+    var redirectsFinderWindows = false
+    /// The user switched back to Finder for now: every takeover option is suspended, not forgotten.
+    var takeoverPaused = false
 
     static let previewRange: ClosedRange<Double> = 220...720
     static let sidebarRange: ClosedRange<Double> = 160...520
@@ -229,6 +253,28 @@ struct Prefs: Codable, Equatable {
         keepRunningInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? d.keepRunningInBackground
         quitFinderWhileRunning = try c.decodeIfPresent(Bool.self, forKey: .quitFinderWhileRunning) ?? d.quitFinderWhileRunning
         indexingEnabled = try c.decodeIfPresent(Bool.self, forKey: .indexingEnabled) ?? d.indexingEnabled
+        routesFileViewerRequests = try c.decodeIfPresent(Bool.self, forKey: .routesFileViewerRequests) ?? d.routesFileViewerRequests
+        showsDialogCompanion = try c.decodeIfPresent(Bool.self, forKey: .showsDialogCompanion) ?? d.showsDialogCompanion
+        redirectsFinderWindows = try c.decodeIfPresent(Bool.self, forKey: .redirectsFinderWindows) ?? d.redirectsFinderWindows
+        takeoverPaused = try c.decodeIfPresent(Bool.self, forKey: .takeoverPaused) ?? d.takeoverPaused
+    }
+}
+
+extension Prefs {
+    /// The takeover choices as one value (stored flat so older preference files still decode).
+    var takeoverOptions: TakeoverOptions {
+        get {
+            TakeoverOptions(routesFileViewerRequests: routesFileViewerRequests,
+                            showsDialogCompanion: showsDialogCompanion,
+                            redirectsFinderWindows: redirectsFinderWindows,
+                            quitsFinderWhileRunning: quitFinderWhileRunning)
+        }
+        set {
+            routesFileViewerRequests = newValue.routesFileViewerRequests
+            showsDialogCompanion = newValue.showsDialogCompanion
+            redirectsFinderWindows = newValue.redirectsFinderWindows
+            quitFinderWhileRunning = newValue.quitsFinderWhileRunning
+        }
     }
 }
 

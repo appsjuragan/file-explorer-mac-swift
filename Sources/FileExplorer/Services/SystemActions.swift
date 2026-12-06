@@ -12,15 +12,10 @@ enum SystemActions {
         NSWorkspace.shared.open(URL(fileURLWithPath: path)) ? nil : "Couldn't open \"\(PathUtils.basename(path))\"."
     }
 
-    /// "Show in Finder". When this app is the default file viewer, the usual request would
-    /// come straight back to it, so the item's folder is opened in Finder explicitly instead.
+    /// "Show in Finder": always Finder itself, also while this app answers other apps'
+    /// "Show in Finder" requests.
     static func reveal(_ path: String) {
-        let url = URL(fileURLWithPath: path)
-        guard FinderReplacement.isDefaultFileViewer else {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            return
-        }
-        FinderReplacement.openInFinder(url.deletingLastPathComponent())
+        FinderTakeover.shared.showInFinder([path], selectingFolders: true)
     }
 
     static func openInTerminal(_ directory: String) {
@@ -74,11 +69,7 @@ enum SystemActions {
 
     static func openWeb(_ url: URL) { NSWorkspace.shared.open(url) }
 
-    static func openFullDiskAccessSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-            NSWorkspace.shared.open(url)
-        }
-    }
+    static func openFullDiskAccessSettings() { SystemPermissions.openSettings(for: .fullDiskAccess) }
 
     // MARK: Pasteboard (files)
 

@@ -116,7 +116,10 @@ struct ExplorerCommands: Commands {
 
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { UpdateController.shared.check(manual: true) }
-            Button("Replace Finder…") { model?.isSetupPresented = true }.disabled(model == nil)
+            Button("Replace Finder…") { WindowRegistry.shared.showSetup() }
+            Button("Switch Between File Explorer and Finder") { FinderTakeover.shared.toggle() }
+                .keyboardShortcut("f", modifiers: [.command, .control, .option])
+            Button("Mini Browser") { FinderTakeover.shared.showMiniBrowser() }
         }
 
         CommandGroup(replacing: .help) {

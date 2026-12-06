@@ -25,11 +25,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let revealEventClass: AEEventClass = 0x6D69_7363
     private static let revealEventID: AEEventID = 0x6D76_6973
     private static let directObjectKeyword: AEKeyword = 0x2D2D_2D2D
+    private static let senderProcessKeyword: AEKeyword = 0x7370_6964        // 'spid'
+    /// Requests from these come from the user picking this app in particular ("Open With",
+    /// a folder dropped on the Dock icon), not from another app's "Show in Finder".
+    private static let explicitChoiceSenders: Set<String> = ["com.apple.finder", "com.apple.dock"]
 
     private var isLaunchingAtLogin = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         isLaunchingAtLogin = FinderReplacement.isLaunchingAtLogin
+        FinderReplacement.pinOwnFileViewerToFinder()
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleRevealEvent(_:withReplyEvent:)),
             forEventClass: Self.revealEventClass, andEventID: Self.revealEventID)
@@ -43,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         MemoryRelief.startMonitoring()
         NameIndex.shared.setEnabled(prefs.indexingEnabled, root: NSHomeDirectory())
-        if prefs.quitFinderWhileRunning { FinderReplacement.quitFinder() }
+        FinderTakeover.shared.start()
         // Started by the login item: stay out of the way until the user asks for a window.
         if prefs.keepRunningInBackground && (isLaunchingAtLogin || FinderReplacement.isLaunchingAtLogin) {
             DispatchQueue.main.async { NSApp.hide(nil) }
@@ -66,10 +71,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppPreferences.shared.value.quitFinderWhileRunning { FinderReplacement.relaunchFinderWhileQuitting() }
     }
 
+    /// True when the Apple event being handled was sent by Finder or the Dock.
+    private var currentRequestIsExplicitUserChoice: Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        guard let sender = event?.attributeDescriptor(forKeyword: Self.senderProcessKeyword)?.int32Value,
+              let identifier = NSRunningApplication(processIdentifier: sender)?.bundleIdentifier else { return false }
+        return Self.explicitChoiceSenders.contains(identifier)
+    }
+
     /// Finder "Open With", the Dock, `open -a`, opened folders and "Show in Finder" from other
     /// apps: a folder becomes a tab, a file opens its folder with the file selected.
     func application(_ application: NSApplication, open urls: [URL]) {
-        WindowRegistry.shared.open(urls.filter(\.isFileURL).map(\.path))
+        FinderTakeover.shared.show(urls.filter(\.isFileURL).map(\.path),
+                                   isExplicitUserChoice: currentRequestIsExplicitUserChoice)
     }
 
     /// Some apps ask the file viewer to reveal items with the same Apple event they would
@@ -86,8 +100,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             urls.append(url)
         }
         let paths = urls.filter(\.isFileURL).map(\.path)
-        guard !paths.isEmpty else { return }
-        WindowRegistry.shared.open(paths)
-        NSApp.activate(ignoringOtherApps: true)
+        FinderTakeover.shared.show(paths, isExplicitUserChoice: false)
     }
 }

@@ -2,7 +2,7 @@
 
 File Explorer is a tabbed file manager for the Mac that follows the layout, menus and shortcuts
 of Windows File Explorer. This manual describes the app as designed; the latest features
-(archives, compress in place, Replace Finder, search index) had not yet been built and tested
+(archives, compress in place, Replace Finder with its mini browser and Finder switch, search index) had not yet been built and tested
 on a Mac when it was written, so small details may differ.
 
 ## Contents
@@ -42,18 +42,26 @@ that built it, and other Macs show Gatekeeper's warning the first time.
 
 ## 2. First run
 
-The first window shows a **Make File Explorer your file manager** panel with four choices:
+The first window shows a **Make File Explorer your file manager** panel with six choices:
 
 | Choice | Default |
 |---|---|
 | Use File Explorer instead of Finder | On |
 | Start at login and stay ready in the background | On |
+| Show a mini browser beside Open and Save dialogs | On |
+| Bring folders that Finder opens into File Explorer | On |
 | Index my home folder for instant search | On |
 | Quit Finder while File Explorer is running | Off |
 
 Click **Apply** to accept, or **Not Now** to skip. Nothing changes until you apply, and you can
 reopen the panel any time from **File Explorer › Replace Finder…**. See
 [section 11](#11-replacing-finder) for what each choice does.
+
+After **Apply**, the panel turns to a **permissions page**. It lists each macOS permission your
+choices need, brings up the system prompts one after another, and opens System Settings on the
+first switch that is still off. Each line ticks itself as soon as its switch is on; click
+**Done** when you are finished. macOS grants permissions one at a time and only by your own
+hand, so this page is the shortest route there is.
 
 macOS may ask for access to Desktop, Documents, Downloads and external drives the first time
 the app reads them.
@@ -217,22 +225,70 @@ Open **File Explorer › Replace Finder…**. Untick an option and click **Apply
 
 **Use File Explorer instead of Finder.** "Show in Finder" in other apps, and folders you open,
 come to File Explorer. Apps notice the change when they next start; log out and in to apply it
-everywhere. A few apps always talk to Finder directly.
+everywhere. A few apps always talk to Finder directly; the option "Bring folders that Finder
+opens into File Explorer" covers those.
 
 **Start at login and stay ready in the background.** The app starts hidden when you log in and
 keeps running after its last window closes, so windows open instantly. Click its Dock icon for a
 window. You can also manage this in System Settings › General › Login Items.
 
+**Show a mini browser beside Open and Save dialogs.** Whenever any app shows an Open or Save
+dialog, a small File Explorer window stands next to it. It starts in the folder you have open in
+File Explorer and offers your pinned folders as shortcuts.
+
+- Click an item to select it, double-click a folder to go into it.
+- **Go Here** sends the dialog to the folder on show, or to the selected item. In an Open
+  dialog, double-clicking a file does the same. A Save dialog keeps the name you typed.
+- You can also drag any item from the mini browser onto the dialog.
+- Opening or saving is always your own click in the dialog; File Explorer never confirms it.
+
+The mini browser needs the **Accessibility** permission and "stay ready in the background". It is
+mouse-only on purpose, so the dialog keeps the keyboard. **Mini Browser** in the menu bar menu
+opens it on its own as a quick way to a folder.
+
+**Bring folders that Finder opens into File Explorer.** When Finder opens a folder window by
+itself (an app that talks to Finder directly, a folder opened from the Dock or the desktop, the
+Finder icon in the Dock), File Explorer shows that folder and closes the Finder window. Finder
+windows that were already open, the Trash, and windows such as Recents or AirDrop stay in
+Finder. Needs permission to control Finder (Privacy & Security › Automation).
+
 **Index my home folder for instant search.** See [section 7](#7-searching).
 
 **Quit Finder while File Explorer is running.** Finder is asked to quit when the app starts and
-is started again when the app quits.
+is started again when the app quits or when you switch back to Finder.
+
+### Switching back to Finder
+
+While something is taken over, a **folder icon** sits in the menu bar. Its menu has
+**Switch to Finder**: every choice above is suspended at once and Finder is your file manager
+again. **Switch to File Explorer** restores exactly the same choices. The same switch is under
+**File Explorer › Switch Between File Explorer and Finder** (⌃⌥⌘F).
+
+- A filled icon means File Explorer answers; an outlined icon means Finder does.
+- Switching to Finder is immediate: requests that still reach File Explorer from apps that
+  have not restarted are handed on to Finder. A folder you drop on File Explorer's Dock icon,
+  or open with it from Finder, still opens in File Explorer.
+- Switching to File Explorer reaches each app when it next starts.
+
+### Permissions
+
+**Replace Finder… › Permissions…** shows the permissions page again at any time.
+
+| Permission | Used for | Needed |
+|---|---|---|
+| Accessibility ("Device Control and Data Access" on macOS 27) | Mini browser beside dialogs | For that option |
+| Automation: Finder | Bringing Finder's folder windows into File Explorer | For that option |
+| Full Disk Access | Showing every folder without repeated prompts | Optional |
+| Open at Login | Starting at login | For that option |
 
 **What macOS does not allow**
 
-- The Finder icon in the Dock always starts Finder, and the Trash in the Dock opens in Finder.
+- Open and Save dialogs belong to macOS and cannot be replaced; the mini browser stands beside them.
+- The Trash in the Dock opens in Finder.
 - Desktop icons are drawn by Finder; they disappear while Finder is quit.
 - Finder cannot be removed. macOS starts it again whenever something needs it.
+- Everything applies to your own login session only. Other users of the Mac are not affected,
+  and while another user's session is on screen File Explorer does nothing.
 
 Inside File Explorer, **Show in Finder** still opens Finder itself.
 
@@ -260,6 +316,12 @@ Inside File Explorer, **Show in Finder** still opens Finder itself.
   before it can read Desktop, Documents, Downloads, external and network drives.
 - For system locations, grant **Full Disk Access** in System Settings › Privacy & Security.
   The app offers a shortcut when it meets a folder it may not read.
+- With the **Accessibility** permission File Explorer looks at one thing in other apps: whether
+  the window in front is a system Open or Save dialog, and where it is on screen. It reads no
+  text from other apps. The only keys it ever presses are ⇧⌘G and Return, in such a dialog, to
+  enter the path you picked.
+- With the **Automation: Finder** permission it asks Finder which folders its windows show and
+  closes the windows it takes over. Nothing else in Finder is touched.
 - Archive passwords and the search index stay in memory. They are never written to disk.
 - Settings (theme, pinned folders, recent items, open tabs) are stored in the app's preferences
   on this Mac only.
@@ -271,6 +333,13 @@ Inside File Explorer, **Show in Finder** still opens Finder itself.
 **"Show in Finder" in another app still opens Finder.** Quit and reopen that app, or log out and
 in. Make sure File Explorer is in the Applications folder and the option is ticked under
 Replace Finder….
+
+**No mini browser appears beside a dialog.** Allow File Explorer under Privacy & Security ›
+Accessibility (Replace Finder… › Permissions…), keep "stay ready in the background" on, and check
+that the menu bar switch is on File Explorer. It appears from the next app switch.
+
+**I want Finder back for a while.** Click the folder icon in the menu bar and choose
+**Switch to Finder**.
 
 **The app does not start at login.** Check System Settings › General › Login Items; macOS may be
 waiting for your approval there.

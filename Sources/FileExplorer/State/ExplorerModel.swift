@@ -383,6 +383,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         navigate(to: startPath, replace: true, select: pending.first?.selecting)
         pending.dropFirst().forEach { newTab(path: $0.folder, select: $0.selecting) }
         offerSetupOnFirstRun()
+        if WindowRegistry.shared.takePendingSetup() { isSetupPresented = true }
 
         for path in treeExpandedPaths {
             loadTreeChildren(for: path)
@@ -1081,20 +1082,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
         isSetupPresented = false
     }
 
-    /// Stores the choices made in the panel and puts them into effect.
-    func applyServiceSettings(keepRunningInBackground: Bool, quitFinderWhileRunning: Bool, indexingEnabled: Bool) {
-        let wasQuittingFinder = prefs.value.quitFinderWhileRunning
+    /// Stores the panel's choices that are not about Finder (those go through `FinderTakeover`).
+    func applyServiceSettings(keepRunningInBackground: Bool, indexingEnabled: Bool) {
         prefs.value.setupShown = true
         prefs.value.keepRunningInBackground = keepRunningInBackground
-        prefs.value.quitFinderWhileRunning = quitFinderWhileRunning
         prefs.value.indexingEnabled = indexingEnabled
         prefs.flush()
-
-        if quitFinderWhileRunning {
-            FinderReplacement.quitFinder()
-        } else if wasQuittingFinder {
-            FinderReplacement.relaunchFinder()
-        }
         NameIndex.shared.setEnabled(indexingEnabled, root: homeDir)
     }
 
@@ -1756,6 +1749,7 @@ final class WindowRegistry {
     private var boxes: [Box] = []
     private weak var active: ExplorerModel?
     private var pending: [OpenTarget] = []
+    private var isSetupPending = false
 
     /// A folder to show, and optionally the item in it to select.
     struct OpenTarget {
@@ -1782,6 +1776,32 @@ final class WindowRegistry {
     func takePending() -> [OpenTarget] {
         defer { pending = [] }
         return pending
+    }
+
+    /// Folders on show in the windows' active tabs, the active window first. Archives and
+    /// the Home page are not folders on disk and are left out.
+    var openFolders: [String] {
+        var seen = Set<String>()
+        return ([active] + boxes.map(\.model)).compactMap { $0 }
+            .filter { $0.archiveLocation == nil && $0.currentPath != PathUtils.home }
+            .map(\.currentPath)
+            .filter { seen.insert($0).inserted }
+    }
+
+    /// Shows the Replace Finder panel in the active window, opening a window when there is none.
+    func showSetup() {
+        guard let target = active ?? boxes.compactMap(\.model).last else {
+            isSetupPending = true
+            openWindow?()
+            return
+        }
+        target.isSetupPresented = true
+        target.window?.makeKeyAndOrderFront(nil)
+    }
+
+    func takePendingSetup() -> Bool {
+        defer { isSetupPending = false }
+        return isSetupPending
     }
 
     /// Opens each path in a new tab (a file opens its folder). Before any window exists,

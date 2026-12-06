@@ -42,6 +42,8 @@
             </array>
         </dict>
     </array>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>File Explorer asks Finder which folder windows it has opened, so it can show those folders itself.</string>
     <key>NSDesktopFolderUsageDescription</key>
     <string>File Explorer shows the files in your Desktop folder.</string>
     <key>NSDocumentsFolderUsageDescription</key>

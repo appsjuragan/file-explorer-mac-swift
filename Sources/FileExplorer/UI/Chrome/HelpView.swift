@@ -229,16 +229,18 @@ private extension HelpTopic {
             sections: [
                 HelpSection([
                     .paragraph("File Explorer is a tabbed file manager for macOS designed around the layout, menus, and shortcuts of Windows File Explorer."),
-                    .paragraph("On your first launch, the setup panel offers four options:")
+                    .paragraph("On your first launch, the setup panel offers six options:")
                 ]),
                 HelpSection("First Run Options", [
                     .table([
                         ("Use File Explorer instead of Finder", "On by default. Routes \"Show in Finder\" and opened folders from other apps to File Explorer."),
                         ("Start at login and stay ready in the background", "On by default. Starts hidden at login and stays running after closing the last window for instant reopening."),
+                        ("Show a mini browser beside Open and Save dialogs", "On by default. A small File Explorer window stands next to the dialog in any app and sends it to the folder or file you pick."),
+                        ("Bring folders that Finder opens into File Explorer", "On by default. Folder windows Finder opens by itself are shown in File Explorer instead."),
                         ("Index my home folder for instant search", "On by default. Keeps an in-memory file name index of your home folder."),
                         ("Quit Finder while File Explorer is running", "Off by default. Asks Finder to quit while File Explorer is open and relaunches Finder when you quit.")
                     ]),
-                    .note("Nothing changes until you click Apply. You can reopen this panel anytime from File Explorer › Replace Finder….")
+                    .note("Nothing changes until you click Apply. After Apply, a second page lists the macOS permissions your choices need, brings up the system prompts and opens System Settings where a switch is still off. You can reopen this panel anytime from File Explorer › Replace Finder….")
                 ])
             ]
         ),
@@ -448,21 +450,37 @@ private extension HelpTopic {
             title: "Replacing Finder",
             subtitle: "Default file manager integration and macOS boundaries",
             symbol: "arrow.triangle.2.circlepath",
-            keywords: "finder default login background quit dock trash",
+            keywords: "finder default login background quit dock trash switch toggle mini browser open save dialog permissions accessibility automation",
             sections: [
                 HelpSection("Managing Finder Replacement", [
-                    .paragraph("Open File Explorer › Replace Finder… to change any of the four options and click Apply."),
+                    .paragraph("Open File Explorer › Replace Finder… to change any of the options and click Apply."),
                     .bullets([
                         "Use File Explorer instead of Finder: Routes \"Show in Finder\" and folder opens from other apps to File Explorer. Quit and reopen other apps (or log out and back in) for all apps to pick up the change.",
                         "Start at login and stay ready in the background: Keeps the app and search index ready so new windows open instantly.",
+                        "Show a mini browser beside Open and Save dialogs: Needs the Accessibility permission. Click a folder or file and choose Go Here; the dialog moves there. Opening or saving stays your click in the dialog.",
+                        "Bring folders that Finder opens into File Explorer: Needs permission to control Finder. Covers apps that talk to Finder directly, folders opened from the Dock or desktop, and the Finder icon in the Dock. Finder windows that were already open, and the Trash, stay in Finder.",
                         "Quit Finder while File Explorer is running: Quits Finder on launch and relaunches it when File Explorer quits."
                     ])
                 ]),
+                HelpSection("Switching Back to Finder", [
+                    .paragraph("The folder icon in the menu bar holds the switch: Switch to Finder suspends everything File Explorer took over, and Switch to File Explorer restores exactly the same choices. The same switch is under File Explorer › Switch Between File Explorer and Finder (⌃⌥⌘F)."),
+                    .bullets([
+                        "Switching to Finder takes effect at once: requests that still reach File Explorer are handed on to Finder.",
+                        "Switching to File Explorer reaches each app when it next starts, or at once for folders Finder opens when that option is on.",
+                        "A filled folder icon means File Explorer answers; an outlined one means Finder does."
+                    ])
+                ]),
+                HelpSection("Permissions", [
+                    .paragraph("Replace Finder… › Permissions… lists every macOS permission your choices need, with its state and a button to its switch in System Settings. Request All brings up each system prompt in turn."),
+                    .note("macOS grants permissions one at a time and only by your own hand; no app can switch them on for you.")
+                ]),
                 HelpSection("What macOS Does Not Allow", [
                     .bullets([
-                        "The Finder and Trash icons in the Dock always open Finder.",
+                        "Open and Save dialogs belong to macOS and cannot be replaced; the mini browser stands beside them.",
+                        "The Trash icon in the Dock always opens Finder.",
                         "Desktop icons are drawn by Finder and disappear while Finder is quit.",
                         "Finder cannot be removed from macOS and will relaunch whenever a system service requires it.",
+                        "Everything applies to your own login session only; other users of the Mac are not affected.",
                         "Inside File Explorer, File › Show in Finder still reveals items in Finder."
                     ])
                 ])
@@ -539,7 +557,9 @@ private extension HelpTopic {
                 HelpSection("Common Questions", [
                     .table([
                         ("Folder shows \"permission denied\"", "Grant Full Disk Access in System Settings › Privacy & Security, then click Try again."),
-                        ("\"Show in Finder\" still opens Finder", "Ensure File Explorer is in /Applications, enable the option in Replace Finder…, and restart the calling app (or log out and back in)."),
+                        ("\"Show in Finder\" still opens Finder", "Ensure File Explorer is in /Applications, enable the option in Replace Finder…, check the menu bar switch is on File Explorer, and restart the calling app (or log out and back in). \"Bring folders that Finder opens into File Explorer\" covers apps that always talk to Finder."),
+                        ("No mini browser beside a dialog", "Allow File Explorer under Privacy & Security › Accessibility (Replace Finder… › Permissions…) and keep \"stay ready in the background\" on. It appears from the next app switch."),
+                        ("I want Finder back for a while", "Click the folder icon in the menu bar and choose Switch to Finder. Switch to File Explorer brings everything back."),
                         ("App does not start at login", "Check System Settings › General › Login Items; macOS may be waiting for approval."),
                         ("Desktop icons disappeared", "\"Quit Finder while File Explorer is running\" is enabled. Untick it in Replace Finder… or click Finder in the Dock."),
                         ("Compress in place says \"left as is\"", "The files could not shrink or are excluded (media, archives, iCloud Drive, hard links, ≥ 4 GB). Originals are untouched."),
