@@ -11,6 +11,11 @@ struct FileExplorerApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 760)
         .commands { ExplorerCommands() }
+
+        Window("File Explorer Help", id: "help") {
+            HelpView()
+        }
+        .defaultSize(width: 820, height: 580)
     }
 }
 

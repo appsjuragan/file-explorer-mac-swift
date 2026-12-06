@@ -118,6 +118,13 @@ struct ExplorerCommands: Commands {
             Button("Check for Updates…") { UpdateController.shared.check(manual: true) }
             Button("Replace Finder…") { model?.isSetupPresented = true }.disabled(model == nil)
         }
+
+        CommandGroup(replacing: .help) {
+            Button("File Explorer Help") {
+                openWindow(id: "help")
+            }
+            .keyboardShortcut("?", modifiers: [.command])
+        }
     }
 
     private var hasSelection: Bool { !(model?.selection.isEmpty ?? true) }

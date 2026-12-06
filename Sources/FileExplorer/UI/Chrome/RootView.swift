@@ -135,6 +135,7 @@ struct RootView: View {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.styleMask.insert(.fullSizeContentView)
+        TrafficLightAligner.attach(to: window)
         syncWindowAppearance(window)
         fullScreen = window.styleMask.contains(.fullScreen)
         WindowRegistry.shared.register(model)

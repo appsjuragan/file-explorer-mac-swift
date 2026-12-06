@@ -26,6 +26,67 @@ struct WindowAccessor: NSViewRepresentable {
     }
 }
 
+/// Keeps the standard traffic-light buttons vertically centered with the custom 38 pt tab strip.
+final class TrafficLightAligner {
+    private static var associationKey: UInt8 = 0
+    private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+
+    private weak var window: NSWindow?
+    private let centerFromTop: CGFloat
+    private var tokens: [NSObjectProtocol] = []
+    private var isAligning = false
+
+    static func attach(to window: NSWindow, centerFromTop: CGFloat = 20) {
+        if objc_getAssociatedObject(window, &associationKey) != nil { return }
+        let aligner = TrafficLightAligner(window: window, centerFromTop: centerFromTop)
+        objc_setAssociatedObject(window, &associationKey, aligner, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    private init(window: NSWindow, centerFromTop: CGFloat) {
+        self.window = window
+        self.centerFromTop = centerFromTop
+
+        let center = NotificationCenter.default
+        for type in Self.buttonTypes {
+            guard let button = window.standardWindowButton(type) else { continue }
+            button.postsFrameChangedNotifications = true
+            tokens.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: button, queue: .main) { [weak self] _ in
+                self?.align()
+            })
+        }
+        tokens.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+            self?.align()
+        })
+        tokens.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+            self?.align()
+        })
+
+        align()
+        DispatchQueue.main.async { [weak self] in self?.align() }
+    }
+
+    deinit {
+        tokens.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    private func align() {
+        guard !isAligning, let window, !window.styleMask.contains(.fullScreen) else { return }
+        isAligning = true
+        defer { isAligning = false }
+
+        for type in Self.buttonTypes {
+            guard let button = window.standardWindowButton(type),
+                  let container = button.superview else { continue }
+            let targetY = container.isFlipped
+                ? centerFromTop - button.frame.height / 2
+                : container.bounds.height - centerFromTop - button.frame.height / 2
+            if abs(button.frame.origin.y - targetY) > 0.5 {
+                button.setFrameOrigin(NSPoint(x: button.frame.origin.x, y: targetY))
+            }
+        }
+    }
+}
+
 /// Empty strip area that moves the window when dragged (the title bar is hidden).
 struct WindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }
