@@ -116,18 +116,39 @@ struct FileSystemService: Sendable {
     func drives() -> [DriveItem] {
         let keys: [URLResourceKey] = [
             .volumeNameKey, .volumeTotalCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey, .volumeIsBrowsableKey
+            .volumeAvailableCapacityForImportantUsageKey, .volumeIsBrowsableKey,
+            .volumeIsEjectableKey, .volumeIsRemovableKey,
+            .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsRootFileSystemKey
         ]
         guard let urls = fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) else {
             return []
         }
-        return urls.compactMap { url in
+        let entries: [(url: URL, values: URLResourceValues)] = urls.compactMap { url in
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.volumeIsBrowsable ?? true else { return nil }
+            return (url, v)
+        }
+        let nameCounts = Dictionary(grouping: entries) { $0.values.volumeName ?? $0.url.lastPathComponent }.mapValues(\.count)
+        return entries.map { entry in
+            let url = entry.url
+            let v = entry.values
+            let path = url.path
+            let isRoot = (v.volumeIsRootFileSystem ?? false) || path == "/"
+            let isEjectable = !isRoot && (
+                (v.volumeIsEjectable ?? false) ||
+                (v.volumeIsRemovable ?? false) ||
+                (v.volumeIsLocal == false) ||
+                (v.volumeIsInternal == false) ||
+                path.hasPrefix("/Volumes/")
+            )
+            let rawName = v.volumeName ?? url.lastPathComponent
+            let displayName = (!isRoot && (nameCounts[rawName] ?? 0) > 1) ? url.lastPathComponent : rawName
             return DriveItem(
-                name: v.volumeName ?? url.lastPathComponent,
-                path: url.path,
+                name: displayName,
+                path: path,
                 total: v.volumeTotalCapacity.map(Int64.init),
-                free: v.volumeAvailableCapacityForImportantUsage
+                free: v.volumeAvailableCapacityForImportantUsage,
+                isEjectable: isEjectable,
+                isRoot: isRoot
             )
         }
     }

@@ -121,6 +121,31 @@ enum AppTransparency: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Which mounted drives and volumes appear on the New Tab (Home) page.
+enum NewTabDrivesOption: String, Codable, CaseIterable, Identifiable {
+    case all
+    case mountedOnly
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "All drives and volumes"
+        case .mountedOnly: return "Mounted volumes only"
+        case .hidden: return "Hide"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: return "internaldrive"
+        case .mountedOnly: return "externaldrive"
+        case .hidden: return "eye.slash"
+        }
+    }
+}
+
 /// Remembers the user's active session across launches.
 struct SavedSession: Codable, Equatable {
     var tabs: [Tab] = []
@@ -200,6 +225,7 @@ struct Prefs: Codable, Equatable {
     /// Most-recent first.
     var recents: [String] = []
     var restoreSession: Bool = true
+    var newTabDrives: NewTabDrivesOption = .all
     var lastSession: SavedSession? = nil
     /// The first-run "Replace Finder" panel has been answered (applied or declined).
     var setupShown = false
@@ -248,6 +274,7 @@ struct Prefs: Codable, Equatable {
         showHidden = try c.decodeIfPresent(Bool.self, forKey: .showHidden) ?? d.showHidden
         recents = try c.decodeIfPresent([String].self, forKey: .recents) ?? d.recents
         restoreSession = try c.decodeIfPresent(Bool.self, forKey: .restoreSession) ?? d.restoreSession
+        newTabDrives = try c.decodeIfPresent(NewTabDrivesOption.self, forKey: .newTabDrives) ?? d.newTabDrives
         lastSession = try c.decodeIfPresent(SavedSession.self, forKey: .lastSession) ?? d.lastSession
         setupShown = try c.decodeIfPresent(Bool.self, forKey: .setupShown) ?? d.setupShown
         keepRunningInBackground = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInBackground) ?? d.keepRunningInBackground

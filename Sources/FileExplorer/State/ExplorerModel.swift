@@ -225,6 +225,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     var appearance: AppAppearance { prefs.value.appearance }
     var transparency: AppTransparency { prefs.value.transparency }
     var iconTheme: IconThemeID { prefs.value.iconTheme }
+    var newTabDrives: NewTabDrivesOption { prefs.value.newTabDrives }
     var customThemePath: String? { prefs.value.customIconThemePath }
     var customThemeName: String {
         guard let path = prefs.value.customIconThemePath, !path.isEmpty else { return "Custom" }
@@ -233,6 +234,23 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func toggleQuickAccess() { prefs.value.quickAccessCollapsed.toggle() }
     func toggleThisPC() { prefs.value.thisPCCollapsed.toggle() }
+
+    func setNewTabDrives(_ option: NewTabDrivesOption) {
+        guard prefs.value.newTabDrives != option else { return }
+        prefs.value.newTabDrives = option
+    }
+
+    var visibleNewTabDrives: [DriveItem] {
+        Self.filterDrives(drives, for: newTabDrives)
+    }
+
+    nonisolated static func filterDrives(_ drives: [DriveItem], for option: NewTabDrivesOption) -> [DriveItem] {
+        switch option {
+        case .all: return drives
+        case .mountedOnly: return drives.filter { !$0.isRoot }
+        case .hidden: return []
+        }
+    }
 
     /// App-wide: preferences are shared, so every open window switches together.
     /// A theme brings its matching icons along, unless the user runs a custom icon folder.
@@ -373,8 +391,21 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 self?.reloadCurrentDirectorySilently()
             }.store(in: &bag)
         let ws = NSWorkspace.shared.notificationCenter
-        ws.publisher(for: NSWorkspace.didMountNotification).merge(with: ws.publisher(for: NSWorkspace.didUnmountNotification))
-            .sink { [weak self] _ in self?.loadLocations() }.store(in: &bag)
+        ws.publisher(for: NSWorkspace.didMountNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.loadLocations()
+                if self.currentPath == "/Volumes" { self.reloadCurrentDirectorySilently() }
+            }.store(in: &bag)
+        ws.publisher(for: NSWorkspace.didUnmountNotification)
+            .sink { [weak self] note in
+                guard let self else { return }
+                if let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+                    self.handleVolumeUnmounted(PathUtils.standardized(url.path))
+                }
+                self.loadLocations()
+                if self.currentPath == "/Volumes" { self.reloadCurrentDirectorySilently() }
+            }.store(in: &bag)
 
         var startPath = currentPath
         if let env = ProcessInfo.processInfo.environment["FE_START_DIR"], fs.isDirectory(env) { startPath = env }
@@ -816,10 +847,32 @@ final class ExplorerModel: ObservableObject, Identifiable {
         else { chosen.filter { !$0.isDirectory || $0.kind == .app }.forEach(openItem) }
     }
 
+    func openPath(_ path: String) {
+        if path == PathUtils.home || fs.isDirectory(path) {
+            if let resolved = try? fs.fileItem(at: path) {
+                openItem(resolved)
+            } else {
+                navigate(to: path)
+            }
+        } else if let resolved = try? fs.fileItem(at: path) {
+            openItem(resolved)
+        } else if let error = SystemActions.open(path) {
+            flash(error)
+        }
+    }
+
+    func resolvedItem(at path: String) -> FileItem? {
+        item(at: path) ?? (try? fs.fileItem(at: path))
+    }
+
     func openWithSelection() {
         guard let first = selection.first else { return }
+        openWith(first)
+    }
+
+    func openWith(_ path: String) {
         guard !isInArchive else { flash("Extract the file first to choose an app for it."); return }
-        Task { if let error = await SystemActions.openWith(first) { flash(error) } }
+        Task { if let error = await SystemActions.openWith(path) { flash(error) } }
     }
 
     func revealInFinder(_ path: String? = nil) {
@@ -833,8 +886,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
         SystemActions.openInTerminal(target == PathUtils.home ? homeDir : target)
     }
 
-    func copyPaths() {
-        let paths = Array(selection).sorted()
+    func copyPaths(_ explicitPaths: [String]? = nil) {
+        let paths = (explicitPaths ?? Array(selection)).sorted()
         SystemActions.copyText(paths.isEmpty ? currentPath : paths.joined(separator: "\n"))
         flash("Path copied")
     }
@@ -844,13 +897,76 @@ final class ExplorerModel: ObservableObject, Identifiable {
         SystemActions.share(Array(selection), relativeTo: view)
     }
 
+    // MARK: - Volumes / Eject
+
+    func canEject(_ path: String) -> Bool {
+        let std = PathUtils.standardized(path)
+        return drives.first(where: { PathUtils.standardized($0.path) == std })?.isEjectable ?? false
+    }
+
+    func eject(_ path: String) {
+        let target = PathUtils.standardized(path)
+        guard canEject(target) else { return }
+        let name = drives.first(where: { PathUtils.standardized($0.path) == target })?.name
+            ?? PathUtils.displayName(target, homeDir: homeDir)
+
+        let wasInside = PathUtils.isInside(currentPath, root: target)
+        if wasInside {
+            watcher.stop()
+            loadTask?.cancel()
+            searchTask?.cancel()
+        }
+        treeExpandedPaths = treeExpandedPaths.filter { !PathUtils.isInside($0, root: target) }
+        for key in treeChildren.keys where PathUtils.isInside(key, root: target) {
+            treeChildren.removeValue(forKey: key)
+        }
+
+        flash("Ejecting “\(name)”…")
+        Task { [weak self] in
+            let error = await SystemActions.eject(target)
+            guard let self else { return }
+            if let error {
+                self.flash("Couldn't eject “\(name)”: \(error)")
+                if wasInside { self.watcher.watch(path: self.currentPath) }
+                return
+            }
+            self.flash("Ejected “\(name)”")
+            self.handleVolumeUnmounted(target)
+            self.loadLocations()
+            if self.currentPath == "/Volumes" {
+                self.reloadCurrentDirectorySilently()
+            }
+        }
+    }
+
+    private func handleVolumeUnmounted(_ volumePath: String) {
+        var activeNeedsHome = false
+        for i in tabs.indices {
+            if PathUtils.isInside(tabs[i].path, root: volumePath) {
+                tabs[i].history = [PathUtils.home]
+                tabs[i].index = 0
+                if tabs[i].id == activeTabID {
+                    activeNeedsHome = true
+                }
+            }
+        }
+        if activeNeedsHome {
+            show(PathUtils.home)
+        } else {
+            scheduleSessionSave()
+        }
+    }
+
     // MARK: - Clipboard
 
     func copySelection() {
-        let paths = Array(selection)
+        copy(paths: Array(selection))
+    }
+
+    func copy(paths: [String]) {
         guard !paths.isEmpty else { return }
         clipboard = FileClipboard(paths: paths, mode: .copy)
-        if isInArchive {
+        if isInArchive && paths.allSatisfy({ archives.location(for: $0) != nil }) {
             // These items exist only inside the archive, so other apps can't paste them;
             // pasting into a folder of this app extracts them.
             SystemActions.clearPasteboard()
@@ -863,7 +979,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func cutSelection() {
-        let paths = Array(selection)
+        cut(paths: Array(selection))
+    }
+
+    func cut(paths: [String]) {
         guard !paths.isEmpty else { return }
         guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
         clipboard = FileClipboard(paths: paths, mode: .cut)
@@ -872,9 +991,14 @@ final class ExplorerModel: ObservableObject, Identifiable {
         SystemActions.writeFiles(paths)
     }
 
-    func paste() {
-        guard !isHome else { return }
-        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
+    func canPasteInto(_ destination: String) -> Bool {
+        destination != PathUtils.home && archives.location(for: destination) == nil && (clipboard != nil || osClipboardHasFiles)
+    }
+
+    func paste(into destination: String? = nil) {
+        let target = destination ?? currentPath
+        guard target != PathUtils.home else { return }
+        guard archives.location(for: target) == nil else { flash(Self.readOnlyArchiveMessage); return }
         // The OS pasteboard is the source of truth, so files copied in Finder paste here too.
         // Our own clipboard only upgrades a paste of our own cut to a move.
         let os = SystemActions.readFiles()
@@ -882,7 +1006,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         guard !paths.isEmpty else { return }
         let isOwn = clipboard.map { Set($0.paths) == Set(paths) } ?? false
         let isCut = isOwn && clipboard?.mode == .cut
-        performTransfer(paths, to: currentPath, op: isCut ? .move : .copy, clearCut: isCut)
+        performTransfer(paths, to: target, op: isCut ? .move : .copy, clearCut: isCut)
     }
 
     func refreshClipboardStatus() { osClipboardHasFiles = !SystemActions.readFiles().isEmpty }
@@ -996,24 +1120,40 @@ final class ExplorerModel: ObservableObject, Identifiable {
         renamingPath = target
     }
 
+    func renameFolder(at path: String) {
+        if indexByPath[path] != nil {
+            beginRename(path)
+            return
+        }
+        let currentName = PathUtils.basename(path)
+        guard let newName = SystemActions.promptRename(currentName: currentName), newName != currentName else { return }
+        performRename(path, to: newName)
+    }
+
     func cancelRename() { renamingPath = nil }
 
     func commitRename(_ newName: String) {
         guard let target = renamingPath else { return }
         renamingPath = nil
         guard !newName.trimmingCharacters(in: .whitespaces).isEmpty, newName != PathUtils.basename(target) else { return }
+        performRename(target, to: newName)
+    }
+
+    private func performRename(_ target: String, to newName: String) {
         let fs = fs
+        let parent = PathUtils.parent(target)
         Task { [weak self] in
-            guard let result = await self?.background({ try fs.rename(target, to: newName) }) else { return }
+            guard let result = await self?.background({ try fs.rename(target, to: newName) }), let self else { return }
             switch result {
-            case .failure(let error): self?.flash(error.message)
+            case .failure(let error): self.flash(error.message)
             case .success(let item):
-                self?.record(.rename(from: target, to: item.path))
-                self?.selection = [item.path]
+                self.record(.rename(from: target, to: item.path))
+                if self.selection.contains(target) { self.selection = [item.path] }
                 FileIndexWorker.shared.removeEntry(at: target)
-                if let dir = self?.currentPath { FileIndexWorker.shared.invalidateFolderStats(for: dir) }
+                FileIndexWorker.shared.invalidateFolderStats(for: parent)
+                self.reloadTreeBranch(for: parent)
             }
-            self?.refresh()
+            self.refresh()
         }
     }
 
@@ -1037,19 +1177,29 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func deleteSelection() {
-        let paths = Array(selection)
+        delete(paths: Array(selection))
+    }
+
+    func delete(paths: [String]) {
         guard !paths.isEmpty else { return }
-        guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
+        guard !isInArchive || paths.allSatisfy({ archives.location(for: $0) == nil }) else {
+            flash(Self.readOnlyArchiveMessage)
+            return
+        }
         let fs = fs
+        let parents = Set(paths.map(PathUtils.parent))
         Task { [weak self] in
             guard let result = await self?.background({ fs.trash(paths) }), let self else { return }
             if case .success(let r) = result {
                 if !r.moves.isEmpty { self.record(.trash(r.moves)) }
                 if !r.failed.isEmpty { self.flash("Couldn't delete: \(r.failed.joined(separator: ", "))") }
                 paths.forEach { FileIndexWorker.shared.removeEntry(at: $0) }
-                FileIndexWorker.shared.invalidateFolderStats(for: self.currentPath)
+                parents.forEach {
+                    FileIndexWorker.shared.invalidateFolderStats(for: $0)
+                    self.reloadTreeBranch(for: $0)
+                }
             }
-            self.selection = []
+            self.selection.subtract(paths)
             self.refresh()
         }
     }
@@ -1094,14 +1244,29 @@ final class ExplorerModel: ObservableObject, Identifiable {
     // MARK: - In-place (transparent) compression
 
     /// Stores the selected files compressed on disk; they stay usable by every app.
-    func compressSelectionInPlace() { confirmStorageChange(.compress) }
+    func compressSelectionInPlace() {
+        guard canModifyContents else { return }
+        confirmStorageChange(.compress, items: selectedItems)
+    }
 
     /// Stores the selected files uncompressed again.
-    func decompressSelectionInPlace() { confirmStorageChange(.decompress) }
+    func decompressSelectionInPlace() {
+        guard canModifyContents else { return }
+        confirmStorageChange(.decompress, items: selectedItems)
+    }
 
-    private func confirmStorageChange(_ action: TransparentCompression.Action) {
-        let items = selectedItems
-        guard canModifyContents, operation == nil, !items.isEmpty else { return }
+    func compressInPlace(paths: [String]) {
+        let items = paths.compactMap { item(at: $0) ?? (try? fs.fileItem(at: $0)) }
+        confirmStorageChange(.compress, items: items)
+    }
+
+    func decompressInPlace(paths: [String]) {
+        let items = paths.compactMap { item(at: $0) ?? (try? fs.fileItem(at: $0)) }
+        confirmStorageChange(.decompress, items: items)
+    }
+
+    private func confirmStorageChange(_ action: TransparentCompression.Action, items: [FileItem]) {
+        guard operation == nil, !items.isEmpty else { return }
         let subject = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) items"
         let confirmed: Bool
         switch action {
@@ -1162,9 +1327,13 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func compressSelection() {
-        let paths = Array(selection)
-        guard !paths.isEmpty, !isHome else { return }
+        guard !isHome else { return }
         guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
+        compress(paths: Array(selection), destination: currentPath)
+    }
+
+    func compress(paths: [String], destination: String? = nil) {
+        guard !paths.isEmpty else { return }
         let first = paths[0]
         let parent = PathUtils.parent(first)
         guard paths.allSatisfy({ PathUtils.parent($0) == parent }) else {
@@ -1180,7 +1349,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         }
         pendingCompression = PendingCompression(
             sources: paths,
-            destination: currentPath,
+            destination: destination ?? parent,
             baseName: defaultBase.isEmpty ? "Archive" : defaultBase,
             format: .zip,
             level: .medium

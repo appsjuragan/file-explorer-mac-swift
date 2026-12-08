@@ -67,9 +67,39 @@ enum SystemActions {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// Modal rename prompt used when renaming a folder from the navigation pane.
+    static func promptRename(currentName: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = "Rename “\(currentName)”"
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = currentName
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        field.selectText(nil)
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     static func openWeb(_ url: URL) { NSWorkspace.shared.open(url) }
 
     static func openFullDiskAccessSettings() { SystemPermissions.openSettings(for: .fullDiskAccess) }
+
+    /// Unmounts and ejects a mounted volume. Returns an error message on failure.
+    nonisolated static func eject(_ path: String) async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            do {
+                try NSWorkspace.shared.unmountAndEjectDevice(at: URL(fileURLWithPath: path))
+                return nil
+            } catch {
+                return (error as NSError).localizedDescription
+            }
+        }.value
+    }
 
     // MARK: Pasteboard (files)
 

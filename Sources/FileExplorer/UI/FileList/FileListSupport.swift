@@ -272,10 +272,28 @@ struct ContextMenuBuilder {
         if model.isInArchive {
             addArchiveCommands(to: menu, path: path)
         } else if let path {
-            addItemCommands(to: menu, path: path)
+            let selection = model.contextSelection(for: path)
+            addItemCommands(to: menu, path: path, selection: selection, isSidebar: false, isDrive: false,
+                            isEjectable: false, unpinnableQuickLink: false)
         } else {
             addBackgroundCommands(to: menu)
         }
+        return menu
+    }
+
+    /// Windows 11 folder/drive context menu for the navigation pane sidebar.
+    func sidebarMenu(for path: String, isDrive: Bool = false, isEjectable: Bool = false,
+                     unpinnableQuickLink: Bool = false) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if path == PathUtils.home {
+            menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.navigate(to: path) })
+            menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
+            menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") { WindowRegistry.shared.open([path]) })
+            return menu
+        }
+        addItemCommands(to: menu, path: path, selection: [path], isSidebar: true, isDrive: isDrive,
+                        isEjectable: isEjectable, unpinnableQuickLink: unpinnableQuickLink)
         return menu
     }
 
@@ -311,55 +329,90 @@ struct ContextMenuBuilder {
 
     // MARK: Item menu
 
-    private func addItemCommands(to menu: NSMenu, path: String) {
-        let selection = model.contextSelection(for: path)
+    private func addItemCommands(to menu: NSMenu, path: String, selection: [String], isSidebar: Bool,
+                                 isDrive: Bool, isEjectable: Bool, unpinnableQuickLink: Bool) {
         let single = selection.count == 1
-        let item = model.item(at: path)
-        let isFolder = item?.opensAsFolder ?? false
-        let isArchive = item.map { !$0.isDirectory && ArchiveService.isArchiveName($0.name) } ?? false
+        let item = isSidebar ? model.resolvedItem(at: path) : model.item(at: path)
+        let isFolder = isDrive || (item?.opensAsFolder ?? isSidebar)
+        let isArchive = !isSidebar && (item.map { !$0.isDirectory && ArchiveService.isArchiveName($0.name) } ?? false)
+        let ejectableSelection = selection.filter { model.canEject($0) }
+        let isTargetEjectable = isEjectable || (single && model.canEject(path))
+        let isProtectedMountOrRoot = isDrive || isTargetEjectable || path == "/" || path == "/Volumes" || path == PathUtils.home
 
-        menu.addItem(iconRow(single: single))
+        menu.addItem(iconRow(
+            single: single,
+            canCut: !isProtectedMountOrRoot,
+            canCopy: !isDrive && path != "/" && path != PathUtils.home,
+            canPaste: isSidebar ? (isFolder && model.canPasteInto(path)) : model.canPaste,
+            canRename: single && !isProtectedMountOrRoot,
+            canDelete: !isProtectedMountOrRoot,
+            onCut: { model.cut(paths: selection) },
+            onCopy: { model.copy(paths: selection) },
+            onPaste: { isSidebar ? model.paste(into: path) : model.paste() },
+            onRename: { isSidebar ? model.renameFolder(at: path) : model.beginRename(path) },
+            onDelete: { model.delete(paths: selection) }
+        ))
         menu.addItem(.separator())
 
-        if let item { menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.openItem(item) }) }
+        if isSidebar {
+            menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.openPath(path) })
+        } else if let item {
+            menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.openItem(item) })
+        }
         if isFolder {
             menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
+            menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") { WindowRegistry.shared.open([path]) })
         }
-        if model.isSearchResults && single {
+        if isTargetEjectable {
+            menu.addItem(ClosureMenuItem("Eject", symbol: "eject") { model.eject(path) })
+        } else if selection.count > 1 && ejectableSelection.count == selection.count {
+            menu.addItem(ClosureMenuItem("Eject \(ejectableSelection.count) volumes", symbol: "eject") {
+                ejectableSelection.forEach { model.eject($0) }
+            })
+        }
+        if model.isSearchResults && single && !isSidebar {
             menu.addItem(ClosureMenuItem("Go to path", symbol: "folder") { model.openOriginalLocation(for: path) })
         }
-        menu.addItem(ClosureMenuItem("Open with…", symbol: "app.badge", enabled: single && !isFolder) { model.openWithSelection() })
+        if !isSidebar || !isFolder {
+            menu.addItem(ClosureMenuItem("Open with…", symbol: "app.badge", enabled: single && !isFolder) { model.openWith(path) })
+        }
         menu.addItem(.separator())
 
-        menu.addItem(ClosureMenuItem("Compress…", symbol: "doc.zipper") { model.compressSelection() })
-        menu.addItem(ClosureMenuItem("Compress in place", symbol: "arrow.down.right.and.arrow.up.left") {
-            model.compressSelectionInPlace()
-        })
-        let canDecompress = selection.contains { selectedPath in
-            guard let selected = model.item(at: selectedPath) else { return false }
-            return selected.storage == .compressed || selected.opensAsFolder
-        }
-        if canDecompress {
-            menu.addItem(ClosureMenuItem("Decompress in place", symbol: "arrow.up.left.and.arrow.down.right") {
-                model.decompressSelectionInPlace()
+        if !isProtectedMountOrRoot {
+            menu.addItem(ClosureMenuItem("Compress…", symbol: "doc.zipper") {
+                isSidebar ? model.compress(paths: selection, destination: PathUtils.parent(path)) : model.compressSelection()
             })
+            menu.addItem(ClosureMenuItem("Compress in place", symbol: "arrow.down.right.and.arrow.up.left") {
+                isSidebar ? model.compressInPlace(paths: selection) : model.compressSelectionInPlace()
+            })
+            let canDecompress = selection.contains { selectedPath in
+                guard let selected = isSidebar ? model.resolvedItem(at: selectedPath) : model.item(at: selectedPath) else { return false }
+                return selected.storage == .compressed || selected.opensAsFolder
+            }
+            if canDecompress {
+                menu.addItem(ClosureMenuItem("Decompress in place", symbol: "arrow.up.left.and.arrow.down.right") {
+                    isSidebar ? model.decompressInPlace(paths: selection) : model.decompressSelectionInPlace()
+                })
+            }
         }
         if isArchive {
             menu.addItem(ClosureMenuItem("Extract All…", symbol: "arrow.up.bin") { model.extractSelection() })
             menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
         }
 
-        if isFolder {
-            let pinned = model.isPinned(path)
-            menu.addItem(ClosureMenuItem(pinned ? "Unpin from Quick access" : "Pin to Quick access", symbol: "pin") {
+        if isFolder && path != "/" {
+            let pinned = unpinnableQuickLink || model.isPinned(path)
+            menu.addItem(ClosureMenuItem(pinned ? "Unpin from Quick access" : "Pin to Quick access", symbol: pinned ? "pin.slash" : "pin") {
                 pinned ? model.unpin(path) : model.pin(path, name: item?.name)
             })
         }
-        menu.addItem(categoryMenuItem(for: path, name: item?.name))
-        menu.addItem(ClosureMenuItem("Copy as path", symbol: "link") { model.copyPaths() })
+        if path != "/" {
+            menu.addItem(categoryMenuItem(for: path, name: item?.name))
+        }
+        menu.addItem(ClosureMenuItem("Copy as path", symbol: "link") { model.copyPaths(selection) })
         menu.addItem(.separator())
 
-        if let share = shareMenuItem(selection) { menu.addItem(share) }
+        if !isDrive && path != "/", let share = shareMenuItem(selection) { menu.addItem(share) }
         menu.addItem(ClosureMenuItem("Show in Finder", symbol: "folder") { model.revealInFinder(path) })
         if isFolder { menu.addItem(ClosureMenuItem("Open in Terminal", symbol: "terminal") { model.openTerminal(at: path) }) }
         menu.addItem(.separator())
@@ -367,16 +420,28 @@ struct ContextMenuBuilder {
         addCloudCommands(to: menu, path: path, selection: selection)
     }
 
-    private func iconRow(single: Bool) -> NSMenuItem {
+    private func iconRow(
+        single: Bool,
+        canCut: Bool,
+        canCopy: Bool,
+        canPaste: Bool,
+        canRename: Bool,
+        canDelete: Bool,
+        onCut: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onPaste: @escaping () -> Void,
+        onRename: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) -> NSMenuItem {
         func button(_ symbol: String, _ tip: String, enabled: Bool = true, _ action: @escaping () -> Void) -> MenuIconButton {
             MenuIconButton(symbol: symbol, tip: tip, enabled: enabled, handler: action)
         }
         let buttons: [NSView] = [
-            button("scissors", "Cut (⌘X)") { model.cutSelection() },
-            button("doc.on.doc", "Copy (⌘C)") { model.copySelection() },
-            button("doc.on.clipboard", "Paste (⌘V)", enabled: model.canPaste) { model.paste() },
-            button("pencil", "Rename (F2)", enabled: single) { model.beginRename() },
-            button("trash", "Delete (Del)") { model.deleteSelection() }
+            button("scissors", "Cut (⌘X)", enabled: canCut, onCut),
+            button("doc.on.doc", "Copy (⌘C)", enabled: canCopy, onCopy),
+            button("doc.on.clipboard", "Paste (⌘V)", enabled: canPaste, onPaste),
+            button("pencil", "Rename (F2)", enabled: single && canRename, onRename),
+            button("trash", "Delete (Del)", enabled: canDelete, onDelete)
         ]
         let stack = NSStackView(views: buttons)
         stack.orientation = .horizontal

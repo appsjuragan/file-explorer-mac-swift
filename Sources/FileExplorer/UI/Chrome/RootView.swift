@@ -26,12 +26,7 @@ struct RootView: View {
                 }
                 .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.activeTabID)
                 .background {
-                    ZStack(alignment: .top) {
-                        theme.toolbar.gradient
-                        if theme.titleBarSheen {
-                            Color.white.opacity(0.45).frame(height: 1)
-                        }
-                    }
+                    theme.toolbar.gradient
                 }
                 Divider()
                 HStack(spacing: 0) {

@@ -109,6 +109,13 @@ struct ExplorerCommands: Commands {
                 }
             }
             Divider()
+            Menu("New Tab Drives") {
+                ForEach(NewTabDrivesOption.allCases) { option in
+                    Button((model?.newTabDrives == option ? "✓ " : "    ") + option.title) {
+                        model?.setNewTabDrives(option)
+                    }
+                }
+            }.disabled(model == nil)
             Button(model?.restoreSession == true ? "✓ Restore Previous Session" : "    Restore Previous Session") {
                 model?.toggleRestoreSession()
             }.disabled(model == nil)

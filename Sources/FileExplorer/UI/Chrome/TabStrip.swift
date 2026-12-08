@@ -7,6 +7,8 @@ struct TabStrip: View {
     let leadingInset: CGFloat
     @Namespace private var tabNamespace
 
+    private var bottomFlare: CGFloat { TabShape.flare(for: theme.tabRadius) }
+
     var body: some View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(model.tabs) { tab in
@@ -35,15 +37,34 @@ struct TabStrip: View {
         .animation(.spring(response: 0.24, dampingFraction: 0.86), value: model.activeTabID)
         .animation(.easeOut(duration: 0.18), value: model.tabs.map(\.id))
         .background(WindowDragArea())
-        .background {
-            ZStack {
-                theme.titleBar.gradient
-                if theme.titleBarSheen {
-                    AeroTitleBarSheen()
+        .backgroundPreferenceValue(ActiveTabBoundsKey.self) { anchor in
+            GeometryReader { proxy in
+                let cutoutRect = anchor.map { proxy[$0] }
+                ZStack(alignment: .bottom) {
+                    theme.titleBar.gradient
+                    if theme.titleBarSheen {
+                        AeroTitleBarSheen()
+                        Color.white.opacity(0.45).frame(height: 1)
+                    }
+                    if let rect = cutoutRect {
+                        TabShape(radius: theme.tabRadius, flare: bottomFlare, roundBottom: false)
+                            .fill(Color.black)
+                            .frame(width: rect.width, height: rect.height)
+                            .position(x: rect.midX, y: rect.midY)
+                            .blendMode(.destinationOut)
+                    }
                 }
+                .compositingGroup()
             }
         }
         .background { if theme.titleBarGlass && !theme.chromeGlass { WindowGlass(material: theme.glassMaterial).ignoresSafeArea() } }
+    }
+}
+
+private struct ActiveTabBoundsKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>?
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
     }
 }
 
@@ -58,7 +79,7 @@ private struct TabButton: View {
     @State private var hovering = false
 
     private var title: String { PathUtils.displayName(tab.path, homeDir: model.homeDir) }
-    private var bottomFlare: CGFloat { theme.tabRadius > 0 ? min(8, max(6, theme.tabRadius)) : 0 }
+    private var bottomFlare: CGFloat { TabShape.flare(for: theme.tabRadius) }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -93,6 +114,7 @@ private struct TabButton: View {
                 ZStack {
                     TabShape(radius: theme.tabRadius, flare: bottomFlare, roundBottom: false)
                         .fill(theme.activeTab)
+                        .anchorPreference(key: ActiveTabBoundsKey.self, value: .bounds) { $0 }
                     TabTopBorderShape(radius: theme.tabRadius, flare: bottomFlare)
                         .stroke(Color.primary.opacity(0.1), lineWidth: 1)
                 }
@@ -125,6 +147,10 @@ private struct TabButton: View {
 
 /// Tab silhouette: rounded on top, softly flared at the bottom when active so it joins the toolbar below.
 private struct TabShape: Shape {
+    static func flare(for tabRadius: CGFloat) -> CGFloat {
+        tabRadius > 0 ? min(8, max(6, tabRadius)) : 0
+    }
+
     let radius: CGFloat
     let flare: CGFloat
     let roundBottom: Bool

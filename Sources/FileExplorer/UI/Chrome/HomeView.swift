@@ -8,11 +8,16 @@ struct HomeView: View {
     @State private var recentItems: [FileItem] = []
 
     private var links: [QuickLink] { model.quickLinks + model.pinnedLinks }
+    private var drives: [DriveItem] { model.visibleNewTabDrives }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Quick access").font(.system(size: 14, weight: .semibold))
+                HStack {
+                    Text("Quick access").font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    drivesOptionMenu(label: "New tab options", symbol: "slider.horizontal.3")
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], alignment: .leading, spacing: 10) {
                     ForEach(links, id: \.path) { link in
                         Button { model.navigate(to: link.path) } label: {
@@ -25,6 +30,25 @@ struct HomeView: View {
                             .background(RoundedRectangle(cornerRadius: theme.capped(8)).fill(Color.primary.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
+                    }
+                }
+
+                if model.newTabDrives != .hidden {
+                    HStack {
+                        Text("Drives & volumes").font(.system(size: 14, weight: .semibold))
+                        Spacer()
+                        drivesOptionMenu(label: model.newTabDrives.title, symbol: nil)
+                    }
+                    if drives.isEmpty {
+                        Text("No mounted drives or volumes.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], alignment: .leading, spacing: 10) {
+                            ForEach(drives, id: \.path) { drive in
+                                DriveTile(model: model, drive: drive)
+                            }
+                        }
                     }
                 }
 
@@ -46,6 +70,36 @@ struct HomeView: View {
             .padding(20)
         }
         .task(id: model.recents) { recentItems = await model.resolve(model.recents) }
+    }
+
+    private func drivesOptionMenu(label: String, symbol: String?) -> some View {
+        Menu {
+            Text("Drives & volumes in New Tab")
+            ForEach(NewTabDrivesOption.allCases) { option in
+                Button {
+                    model.setNewTabDrives(option)
+                } label: {
+                    if model.newTabDrives == option {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Label(option.title, systemImage: option.symbol)
+                    }
+                }
+            }
+        } label: {
+            if let symbol {
+                Label(label, systemImage: symbol)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Change which drives and volumes appear in New Tab")
     }
 
     @ViewBuilder
@@ -107,6 +161,101 @@ private struct HomeRow: View {
         .contextMenu {
             Button("Open") { model.openItem(item) }
             Button("Show in Finder") { model.revealInFinder(item.path) }
+        }
+    }
+}
+
+private struct DriveTile: View {
+    @Environment(\.theme) private var theme
+    @ObservedObject var model: ExplorerModel
+    let drive: DriveItem
+    @State private var hovering = false
+
+    private var usage: (fraction: Double, summary: String)? {
+        guard let total = drive.total, total > 0, let free = drive.free else { return nil }
+        let used = max(0, total - free)
+        let fraction = min(1, max(0, Double(used) / Double(total)))
+        return (fraction, "\(Formatting.capacity(free)) free of \(Formatting.capacity(total))")
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: IconProvider.shared.icon(forVolume: drive.path))
+                .resizable()
+                .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(drive.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+
+                if let usage {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(Color.primary.opacity(0.12))
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(usage.fraction > 0.9 ? Color.red : theme.accent)
+                                .frame(width: max(2, geo.size.width * usage.fraction))
+                        }
+                    }
+                    .frame(height: 4)
+
+                    Text(usage.summary)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(drive.path)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if drive.isEjectable {
+                Button {
+                    model.eject(drive.path)
+                } label: {
+                    Image(systemName: "eject")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hovering ? 1 : 0.45)
+                .help("Eject \(drive.name)")
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: theme.capped(8)).fill(Color.primary.opacity(hovering ? 0.09 : 0.05)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { model.navigate(to: drive.path) }
+        .contextMenu {
+            Button("Open") { model.navigate(to: drive.path) }
+            Button("Open in new tab") { model.openInNewTab(drive.path) }
+            Button("Open in new window") { WindowRegistry.shared.open([drive.path]) }
+            if drive.isEjectable {
+                Divider()
+                Button("Eject") { model.eject(drive.path) }
+            }
+            Divider()
+            if !drive.isRoot {
+                let pinned = model.isPinned(drive.path)
+                Button(pinned ? "Unpin from Quick access" : "Pin to Quick access") {
+                    pinned ? model.unpin(drive.path) : model.pin(drive.path, name: drive.name)
+                }
+            }
+            Button("Copy as path") { SystemActions.copyText(drive.path) }
+            Button("Show in Finder") { model.revealInFinder(drive.path) }
+            Button("Open in Terminal") { model.openTerminal(at: drive.path) }
+            Divider()
+            Button("Properties") { model.showProperties(drive.path) }
         }
     }
 }

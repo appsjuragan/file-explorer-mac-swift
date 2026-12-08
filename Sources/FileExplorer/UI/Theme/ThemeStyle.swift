@@ -195,6 +195,7 @@ extension ThemeStyle {
             content = content.opacity(opacity.content)
             toolbar = toolbar.opacity(opacity.toolbar)
             statusBar = statusBar.opacity(opacity.statusBar)
+            activeTab = toolbar.top
         }
     }
 
@@ -245,6 +246,7 @@ extension ThemeStyle {
     )
 
     /// Aero: translucent glass frame, crystal blue gradients, glossy sheen, outlined selection.
+    private static let windows7Top = tone(0xF5F9FE, 0x2F3B4A)
     static let windows7 = ThemeStyle(
         id: ID(theme: .windows7, glass: .off),
         accentColor: .themed(light: 0x0052B4, dark: 0x6BB8FF),
@@ -254,8 +256,8 @@ extension ThemeStyle {
         titleBarSheen: true,
         glassMaterial: .popover,
         titleBarText: .white,
-        activeTab: tone(0xF8FBFF, 0x2F3B4A),
-        toolbar: Fill(top: tone(0xF5F9FE, 0x2F3B4A), bottom: tone(0xE1ECF8, 0x222B37)),
+        activeTab: windows7Top,
+        toolbar: Fill(top: windows7Top, bottom: tone(0xE1ECF8, 0x222B37)),
         content: tone(0xFFFFFF, 0x1B2027),
         sidebar: tone(0xF2F7FD, 0x212934),
         statusBar: Fill(top: tone(0xEFF6FD, 0x262F3C), bottom: tone(0xDCEAF8, 0x1E2630)),

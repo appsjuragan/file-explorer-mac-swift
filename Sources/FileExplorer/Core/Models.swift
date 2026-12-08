@@ -62,6 +62,8 @@ struct DriveItem: Hashable {
     let path: String
     let total: Int64?
     let free: Int64?
+    var isEjectable: Bool = false
+    var isRoot: Bool = false
 }
 
 /// A user-made sidebar group holding folders or files of the user's choosing.

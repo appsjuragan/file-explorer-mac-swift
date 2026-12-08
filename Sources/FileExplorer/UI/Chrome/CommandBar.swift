@@ -166,6 +166,19 @@ struct CommandBar: View {
                 }
             }
             Divider()
+            Menu("New tab drives") {
+                ForEach(NewTabDrivesOption.allCases) { option in
+                    Button {
+                        model.setNewTabDrives(option)
+                    } label: {
+                        if model.newTabDrives == option {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Label(option.title, systemImage: option.symbol)
+                        }
+                    }
+                }
+            }
             Button {
                 model.toggleRestoreSession()
             } label: {
@@ -181,7 +194,6 @@ struct CommandBar: View {
         .menuStyle(.borderlessButton)
         .tint(.primary)
         .fixedSize()
-        .disabled(!inFolder)
         .help("View")
     }
 

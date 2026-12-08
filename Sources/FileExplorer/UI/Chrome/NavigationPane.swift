@@ -908,68 +908,26 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
 
         case .node(let node):
             let path = node.path
+            let builder = ContextMenuBuilder(model: model)
             switch node.kind {
             case .categoryItem(let categoryID):
-                menu.addItem(ClosureMenuItem("Remove from category", symbol: "minus.circle") { [weak self] in
+                let menu = builder.sidebarMenu(for: path)
+                menu.insertItem(.separator(), at: 0)
+                menu.insertItem(ClosureMenuItem("Remove from category", symbol: "minus.circle") { [weak self] in
                     self?.model.removeFromCategory(categoryID, path: path)
-                })
+                }, at: 0)
                 return menu
 
             case .quickLink(_, let unpinnable):
-                addOpenItems(path: path, to: menu)
-                menu.addItem(.separator())
-                if unpinnable {
-                    menu.addItem(ClosureMenuItem("Unpin from Quick access", symbol: "pin.slash") { [weak self] in
-                        self?.model.unpin(path)
-                    })
-                } else if path != PathUtils.home && !model.isPinned(path) {
-                    menu.addItem(ClosureMenuItem("Pin to Quick access", symbol: "pin") { [weak self] in
-                        self?.model.pin(path)
-                    })
-                }
-                if path != PathUtils.home {
-                    menu.addItem(.separator())
-                    addUtilityItems(path: path, to: menu)
-                }
-                return menu
+                return builder.sidebarMenu(for: path, unpinnableQuickLink: unpinnable)
 
-            case .drive:
-                addOpenItems(path: path, to: menu)
-                menu.addItem(.separator())
-                addUtilityItems(path: path, to: menu)
-                return menu
+            case .drive(let drive):
+                return builder.sidebarMenu(for: path, isDrive: true, isEjectable: drive.isEjectable)
 
             case .cloudRoot, .folder:
-                addOpenItems(path: path, to: menu)
-                if path != PathUtils.home && !model.isPinned(path) {
-                    menu.addItem(.separator())
-                    menu.addItem(ClosureMenuItem("Pin to Quick access", symbol: "pin") { [weak self] in
-                        self?.model.pin(path)
-                    })
-                }
-                menu.addItem(.separator())
-                addUtilityItems(path: path, to: menu)
-                return menu
+                return builder.sidebarMenu(for: path)
             }
         }
-    }
-
-    private func addOpenItems(path: String, to menu: NSMenu) {
-        menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { [weak self] in
-            self?.model.openInNewTab(path)
-        })
-        menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") {
-            WindowRegistry.shared.open([path])
-        })
-    }
-
-    private func addUtilityItems(path: String, to menu: NSMenu) {
-        menu.addItem(ClosureMenuItem("Copy path", symbol: "link") {
-            SystemActions.copyText(path)
-        })
-        menu.addItem(ClosureMenuItem("Open in Terminal", symbol: "terminal") {
-            SystemActions.openInTerminal(path)
-        })
     }
 
     // MARK: Drag & Drop
