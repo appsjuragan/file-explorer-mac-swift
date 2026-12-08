@@ -290,3 +290,157 @@ struct CompressionDialog: View {
         }
     }
 }
+
+/// Donate & Supporter key activation sheet. Keys are validated exclusively via the secured
+/// backend key-exchange service (`DonationService`).
+struct DonateSheet: View {
+    @ObservedObject var model: ExplorerModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var keyInput = ""
+    @State private var isBusy = false
+    @State private var statusMessage: String?
+    @State private var isError = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: model.isDonationSupporter ? "checkmark.seal.fill" : "heart.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(model.isDonationSupporter ? Color.green : Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.isDonationSupporter ? "Supporter License Active" : "Support File Explorer")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(model.isDonationSupporter
+                         ? "Donate reminders are removed on this Mac."
+                         : "Donate a small amount to receive a supporter key and remove reminders across File Explorer.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Divider()
+
+            if model.isDonationSupporter, let license = model.storedDonationLicense {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Key").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(license.entitlement.keyId).font(.system(size: 12, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("Tier").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(license.entitlement.tier.capitalized).font(.system(size: 12))
+                    }
+                    GridRow {
+                        Text("Activated").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(Formatting.dateTime(TimeInterval(license.entitlement.issuedAt))).font(.system(size: 12))
+                    }
+                }
+
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(isError ? Color.red : Color.green)
+                }
+
+                HStack {
+                    Button("Deactivate on this Mac") { deactivate() }
+                        .disabled(isBusy)
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("1. Donate to receive a supporter key")
+                        .font(.system(size: 12, weight: .medium))
+                    HStack {
+                        Button {
+                            model.openDonateCheckout()
+                        } label: {
+                            Label("Open Donation Checkout…", systemImage: "heart")
+                        }
+                        if let url = model.donationCheckoutURL {
+                            Text(url.absoluteString)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("2. Enter your key (validated over secured key exchange)")
+                        .font(.system(size: 12, weight: .medium))
+                    TextField("FE-DONATE-XXXX-XXXX-XXXX-XXXX", text: $keyInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13, design: .monospaced))
+                        .disabled(isBusy)
+                        .onSubmit { activate() }
+                }
+
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(isError ? Color.red : Color.green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack {
+                    Button("Not Now") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    if isBusy {
+                        ProgressView().controlSize(.small).padding(.trailing, 4)
+                    }
+                    Button("Activate Key") { activate() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(isBusy || keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 450)
+    }
+
+    private func activate() {
+        let entered = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entered.isEmpty, !isBusy else { return }
+        isBusy = true
+        isError = false
+        statusMessage = "Exchanging keys and verifying with server…"
+        Task { @MainActor in
+            do {
+                let result = try await model.activateDonationKey(entered)
+                isBusy = false
+                isError = !result.valid
+                statusMessage = result.message
+            } catch {
+                isBusy = false
+                isError = true
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func deactivate() {
+        guard !isBusy else { return }
+        isBusy = true
+        isError = false
+        statusMessage = "Deactivating via server…"
+        Task { @MainActor in
+            do {
+                statusMessage = try await model.deactivateDonationKey()
+                isBusy = false
+            } catch {
+                isBusy = false
+                isError = true
+                statusMessage = error.localizedDescription
+            }
+        }
+    }
+}

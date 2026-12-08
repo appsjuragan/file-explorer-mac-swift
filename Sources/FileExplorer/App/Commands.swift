@@ -126,6 +126,10 @@ struct ExplorerCommands: Commands {
         }
 
         CommandGroup(after: .appInfo) {
+            Button(model?.isDonationSupporter == true ? "Supporter License…" : "Donate / Enter Key…") {
+                model?.isDonatePresented = true
+            }.disabled(model == nil)
+            Divider()
             Button("Check for Updates…") { UpdateController.shared.check(manual: true) }
             Button("Replace Finder…") { WindowRegistry.shared.showSetup() }
             Button("Switch Between File Explorer and Finder") { FinderTakeover.shared.toggle() }

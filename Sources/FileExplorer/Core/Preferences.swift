@@ -243,6 +243,10 @@ struct Prefs: Codable, Equatable {
     var redirectsFinderWindows = false
     /// The user switched back to Finder for now: every takeover option is suspended, not forgotten.
     var takeoverPaused = false
+    /// Fallback install identifier if hardware UUID cannot be read.
+    var donateFallbackId = ""
+    /// Signed donation supporter entitlement validated via the secured backend key exchange.
+    var donationLicense: StoredDonationLicense? = nil
 
     static let previewRange: ClosedRange<Double> = 220...720
     static let sidebarRange: ClosedRange<Double> = 160...520
@@ -284,6 +288,8 @@ struct Prefs: Codable, Equatable {
         showsDialogCompanion = try c.decodeIfPresent(Bool.self, forKey: .showsDialogCompanion) ?? d.showsDialogCompanion
         redirectsFinderWindows = try c.decodeIfPresent(Bool.self, forKey: .redirectsFinderWindows) ?? d.redirectsFinderWindows
         takeoverPaused = try c.decodeIfPresent(Bool.self, forKey: .takeoverPaused) ?? d.takeoverPaused
+        donateFallbackId = try c.decodeIfPresent(String.self, forKey: .donateFallbackId) ?? d.donateFallbackId
+        donationLicense = try c.decodeIfPresent(StoredDonationLicense.self, forKey: .donationLicense) ?? d.donationLicense
     }
 }
 

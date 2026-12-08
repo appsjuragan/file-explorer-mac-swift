@@ -19,6 +19,25 @@ struct StatusBar: View {
         HStack(spacing: 8) {
             Text(model.statusMessage ?? summary).font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(1)
             Spacer(minLength: 0)
+            if !model.isDonationSupporter {
+                Button {
+                    model.isDonatePresented = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.accent)
+                        Text("Donate to remove reminders")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.primary.opacity(0.75))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Support File Explorer with a small donation")
+            }
             modeButton(.details)
             modeButton(.large)
         }

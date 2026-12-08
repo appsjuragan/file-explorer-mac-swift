@@ -267,6 +267,8 @@ private final class IconRowContainer: NSView {
 @MainActor
 struct ContextMenuBuilder {
     let model: ExplorerModel
+    /// Often (70%) shows a non-intrusive donate item on context menus until activated.
+    var shouldShowDonateReminder: () -> Bool = { Double.random(in: 0..<1) < 0.70 }
 
     func menu(for path: String?) -> NSMenu {
         let menu = NSMenu()
@@ -280,6 +282,7 @@ struct ContextMenuBuilder {
         } else {
             addBackgroundCommands(to: menu)
         }
+        appendDonateReminderIfNeeded(to: menu)
         return menu
     }
 
@@ -292,15 +295,26 @@ struct ContextMenuBuilder {
             menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.navigate(to: path) })
             menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
             menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") { WindowRegistry.shared.open([path]) })
+            appendDonateReminderIfNeeded(to: menu)
             return menu
         }
         if PathUtils.isTrash(path, homeDir: model.homeDir) {
             addTrashCommands(to: menu, path: path)
+            appendDonateReminderIfNeeded(to: menu)
             return menu
         }
         addItemCommands(to: menu, path: path, selection: [path], isSidebar: true, isDrive: isDrive,
                         isEjectable: isEjectable, unpinnableQuickLink: unpinnableQuickLink)
+        appendDonateReminderIfNeeded(to: menu)
         return menu
+    }
+
+    private func appendDonateReminderIfNeeded(to menu: NSMenu) {
+        guard !model.isDonationSupporter, shouldShowDonateReminder() else { return }
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("Support File Explorer — Remove Reminders…", symbol: "heart") {
+            model.isDonatePresented = true
+        })
     }
 
     private func addTrashCommands(to menu: NSMenu, path: String) {
