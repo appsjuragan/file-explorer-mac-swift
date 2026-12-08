@@ -30,23 +30,14 @@ struct TabStrip: View {
             .padding(.leading, 4)
             Spacer(minLength: 0)
             if !model.isDonationSupporter {
-                Button {
+                DonateTitleBarButton(
+                    titleBarText: theme.titleBarText,
+                    hasSheen: theme.titleBarSheen
+                ) {
                     model.isDonatePresented = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: 10))
-                        Text("Donate")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.titleBarText ?? Color.primary)
-                .shadow(color: theme.titleBarSheen ? .black.opacity(0.45) : .clear, radius: 1, y: 0.5)
-                .help("Support File Explorer — donate to remove reminders")
+                .padding(.bottom, 4)
+                .padding(.trailing, 4)
             }
         }
         .padding(.top, 6)
@@ -161,6 +152,49 @@ private struct TabButton: View {
                 model.closeOtherTabs(keeping: tab.id)
             }.disabled(!canClose)
         }
+    }
+}
+
+private struct DonateTitleBarButton: View {
+    let titleBarText: Color?
+    let hasSheen: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    private var fillOpacity: Double {
+        if titleBarText == .white {
+            return hovering ? 0.24 : 0.16
+        }
+        return hovering ? 0.12 : 0.06
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 10))
+                Text("Donate")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(
+                Capsule()
+                    .fill((titleBarText ?? Color.primary).opacity(fillOpacity))
+            )
+            .overlay(
+                Capsule()
+                    .stroke((titleBarText ?? Color.primary).opacity(hovering ? 0.28 : 0.16), lineWidth: 0.75)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(titleBarText ?? Color.primary)
+        .shadow(color: hasSheen ? .black.opacity(0.45) : .clear, radius: 1, y: 0.5)
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .onHover { hovering = $0 }
+        .help("Support File Explorer — donate to remove reminders")
     }
 }
 
