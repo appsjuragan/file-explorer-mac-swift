@@ -1,0 +1,5 @@
+{
+  "_comment": "Development-only P-256 ECDSA keypair matching the pinned public key in DonationService.swift. Rotate with `npm run keygen` and set DONATE_SIGNING_PRIVATE_KEY before deploying to production.",
+  "publicKeyX963Base64": "BP+6TdiL2WJnWh45hTs8ARGjRQeN3GHYMtvwdUVRaKVYnWwE/qgzCG/PHUn5haJEuXfo7sSJ60ATeNuRH8ghv9U=",
+  "privateKeyPkcs8PemBase64": "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJNR0J5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEJHMHdhd0lCQVFRZ29od1N1dEkrSG1Dc25IdjEKZW1UQTRKbWdKZGJrRmU5azVBYzdra2RBTWhPaFJBTkNBQVQvdWszWWk5bGlaMW9lT1lVN1BBRVJvMFVIamR4aAoyRExiOEhWRlVXaWxXSjFzQlA2b013aHZ6eDFKK1lXaVJMbDM2TzdFaWV0QUUzamJrUi9JSWIvVgotLS0tLUVORCBQUklWQVRFIEtFWS0tLS0tCg=="
+}

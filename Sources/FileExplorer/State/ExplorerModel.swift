@@ -32,6 +32,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private let fs: FileSystemService
     private let cloud: CloudService
     private let archives: ArchiveService
+    private let donationService: DonationService
     private let watcher = DirectoryWatcher()
     private let trashWatcher = DirectoryWatcher()
     private var bag = Set<AnyCancellable>()
@@ -109,6 +110,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var propertiesTarget: PropertiesTarget?
     @Published var passwordRequest: ArchivePasswordRequest?
     @Published var isSetupPresented = false
+    @Published var isDonatePresented = false
     private var activeArchiveCancellation: ArchiveCancellation?
     @Published private(set) var operation: OpProgress?
     private var activeOperationHandle: ProcessHandle?
@@ -121,7 +123,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     @MainActor
     init(prefs: AppPreferences? = nil, folderViews: FolderViewStore? = nil, fs: FileSystemService = FileSystemService(), cloud: CloudService = CloudService(),
-         archives: ArchiveService = .shared) {
+         archives: ArchiveService = .shared, donationService: DonationService = .shared) {
         let prefs = prefs ?? AppPreferences.shared
         let folderViews = folderViews ?? FolderViewStore.shared
         self.prefs = prefs
@@ -129,6 +131,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         self.fs = fs
         self.cloud = cloud
         self.archives = archives
+        self.donationService = donationService
         self.homeDir = fs.homeDirectory
 
         var initialTabs: [Tab] = [Tab(path: PathUtils.home)]
@@ -455,6 +458,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         // Files opened from archives in an earlier run that didn't exit cleanly.
         let archives = archives
         Task.detached(priority: .utility) { archives.purgeTemporaryFiles(includingCurrent: false) }
+        recheckDonationLicenseIfDue()
     }
 
     private func loadLocations() {
@@ -1958,6 +1962,80 @@ final class ExplorerModel: ObservableObject, Identifiable {
             case .success(let n): self.flash("\(n) file\(n == 1 ? "" : "s") available offline")
             }
             self.refresh()
+        }
+    }
+
+    // MARK: - Donation & Supporter Licensing
+
+    var donationDeviceId: String {
+        if prefs.value.donateFallbackId.isEmpty {
+            prefs.value.donateFallbackId = UUID().uuidString
+        }
+        return DonationService.resolveDeviceId(fallbackId: prefs.value.donateFallbackId)
+    }
+
+    var storedDonationLicense: StoredDonationLicense? {
+        prefs.value.donationLicense
+    }
+
+    var isDonationSupporter: Bool {
+        DonationCrypto.verifyStoredLicense(
+            prefs.value.donationLicense,
+            deviceId: donationDeviceId,
+            pinnedPublicKeyBase64: donationService.pinnedPublicKeyBase64
+        )
+    }
+
+    var donationCheckoutURL: URL? {
+        donationService.donatePageURL
+    }
+
+    func openDonateCheckout() {
+        guard let url = donationService.donatePageURL else { return }
+        SystemActions.openWeb(url)
+    }
+
+    func activateDonationKey(_ rawKey: String) async throws -> DonationActivationResult {
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
+        let result = try await donationService.activate(key: rawKey, deviceId: donationDeviceId, appVersion: appVersion)
+        if result.valid, let license = result.license {
+            prefs.value.donationLicense = license
+            prefs.flush()
+            flash("Thank you for supporting File Explorer!")
+        }
+        return result
+    }
+
+    func deactivateDonationKey() async throws -> String {
+        guard let key = prefs.value.donationLicense?.key else {
+            prefs.value.donationLicense = nil
+            prefs.flush()
+            return "No active key on this Mac."
+        }
+        let message = try await donationService.deactivate(key: key, deviceId: donationDeviceId)
+        prefs.value.donationLicense = nil
+        prefs.flush()
+        flash(message)
+        return message
+    }
+
+    private func recheckDonationLicenseIfDue() {
+        guard isDonationSupporter,
+              let license = prefs.value.donationLicense,
+              Int(Date().timeIntervalSince1970) >= license.entitlement.recheckAt else { return }
+        let service = donationService
+        let deviceId = donationDeviceId
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
+        Task { [weak self] in
+            guard let result = try? await service.activate(key: license.key, deviceId: deviceId, appVersion: appVersion),
+                  let self else { return }
+            if result.valid, let refreshed = result.license {
+                self.prefs.value.donationLicense = refreshed
+                self.prefs.flush()
+            } else if !result.valid {
+                self.prefs.value.donationLicense = nil
+                self.prefs.flush()
+            }
         }
     }
 

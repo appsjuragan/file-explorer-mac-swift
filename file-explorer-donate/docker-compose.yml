@@ -1,0 +1,37 @@
+services:
+  donate-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: file-explorer-donate
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://127.0.0.1:8787}"
+      DATA_FILE: "/app/data/donate-store.json"
+      DONATE_KEY_PEPPER: "${DONATE_KEY_PEPPER:-dev-only-change-in-production}"
+      ALLOW_DEMO_CHECKOUT: "${ALLOW_DEMO_CHECKOUT:-1}"
+      DONATE_SIGNING_PRIVATE_KEY: "${DONATE_SIGNING_PRIVATE_KEY:-}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+    volumes:
+      - donate_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:8787/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  donate_data:

@@ -16,6 +16,18 @@ struct HomeView: View {
                 HStack {
                     Text("Quick access").font(.system(size: 14, weight: .semibold))
                     Spacer()
+                    if !model.isDonationSupporter {
+                        Button {
+                            model.isDonatePresented = true
+                        } label: {
+                            Label("Support File Explorer", systemImage: "heart")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 8)
+                        .help("Donate to remove reminders")
+                    }
                     drivesOptionMenu(label: "New tab options", symbol: "slider.horizontal.3")
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], alignment: .leading, spacing: 10) {

@@ -29,6 +29,25 @@ struct TabStrip: View {
             .shadow(color: theme.titleBarSheen ? .black.opacity(0.55) : .clear, radius: 1.5, y: 0.5)
             .padding(.leading, 4)
             Spacer(minLength: 0)
+            if !model.isDonationSupporter {
+                Button {
+                    model.isDonatePresented = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 10))
+                        Text("Donate")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.titleBarText ?? Color.primary)
+                .shadow(color: theme.titleBarSheen ? .black.opacity(0.45) : .clear, radius: 1, y: 0.5)
+                .help("Support File Explorer — donate to remove reminders")
+            }
         }
         .padding(.top, 6)
         .padding(.leading, leadingInset)

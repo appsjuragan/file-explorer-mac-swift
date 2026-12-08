@@ -72,6 +72,7 @@ struct RootView: View {
         .sheet(item: $model.propertiesTarget) { PropertiesSheet(model: model, path: $0.id) }
         .sheet(item: $model.passwordRequest) { ArchivePasswordSheet(model: model, request: $0) }
         .sheet(isPresented: $model.isSetupPresented) { FinderReplacementSheet(model: model) }
+        .sheet(isPresented: $model.isDonatePresented) { DonateSheet(model: model) }
         .focusedSceneObject(model)
         .environment(\.theme, theme)
         .tint(theme.accent)

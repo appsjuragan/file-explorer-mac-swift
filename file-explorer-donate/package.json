@@ -1,0 +1,14 @@
+{
+  "name": "file-explorer-donate-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Secured key-exchange & donation validation backend (Bun) for File Explorer Donate",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "dev": "bun --watch src/index.ts",
+    "test": "bun test",
+    "keygen": "bun run src/keygen.ts",
+    "typecheck": "bunx tsc --noEmit"
+  }
+}
