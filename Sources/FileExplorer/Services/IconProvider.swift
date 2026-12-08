@@ -82,6 +82,12 @@ final class IconProvider {
         }
     }
 
+    func trashIcon(isEmpty: Bool) -> NSImage {
+        cached(pathIcons, key: isEmpty ? "trash:empty" : "trash:full") {
+            IconThemeManager.shared.trashIcon(isEmpty: isEmpty)
+        }
+    }
+
     /// Drops what can be rebuilt on demand (thumbnails, list bitmaps). Called when the app
     /// goes idle in the background and when macOS reports memory pressure.
     func releaseMemory() {

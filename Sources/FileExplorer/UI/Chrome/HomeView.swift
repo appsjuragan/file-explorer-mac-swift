@@ -7,7 +7,7 @@ struct HomeView: View {
     @State private var tab = "recent"
     @State private var recentItems: [FileItem] = []
 
-    private var links: [QuickLink] { model.quickLinks + model.pinnedLinks }
+    private var links: [QuickLink] { model.quickLinks + model.pinnedLinks + [model.trashLink] }
     private var drives: [DriveItem] { model.visibleNewTabDrives }
 
     var body: some View {
@@ -22,14 +22,42 @@ struct HomeView: View {
                     ForEach(links, id: \.path) { link in
                         Button { model.navigate(to: link.path) } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: link.icon.symbol).font(.system(size: 20)).foregroundStyle(theme.accent).frame(width: 28)
-                                Text(link.name).font(.system(size: 12)).lineLimit(1)
+                                Image(systemName: link.icon == .trash ? (model.isTrashEmpty ? "trash" : "trash.fill") : link.icon.symbol)
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(theme.accent)
+                                    .frame(width: 28)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(link.name).font(.system(size: 12)).lineLimit(1)
+                                    if link.icon == .trash {
+                                        Text(model.isTrashEmpty ? "Empty" : "\(model.trashItemCount) item\(model.trashItemCount == 1 ? "" : "s")")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
                                 Spacer(minLength: 0)
                             }
                             .padding(10)
                             .background(RoundedRectangle(cornerRadius: theme.capped(8)).fill(Color.primary.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Open") { model.navigate(to: link.path) }
+                            Button("Open in new tab") { model.openInNewTab(link.path) }
+                            Button("Open in new window") { WindowRegistry.shared.open([link.path]) }
+                            if link.icon == .trash {
+                                Divider()
+                                Button("Empty Trash…") { model.emptyTrash() }.disabled(model.isTrashEmpty)
+                            }
+                            if link.path != PathUtils.home {
+                                Divider()
+                                Button("Copy as path") { model.copyPaths([link.path]) }
+                                Button("Show in Finder") { model.revealInFinder(link.path) }
+                                Button("Open in Terminal") { model.openTerminal(at: link.path) }
+                                Divider()
+                                Button("Properties") { model.showProperties(link.path) }
+                            }
+                        }
                     }
                 }
 

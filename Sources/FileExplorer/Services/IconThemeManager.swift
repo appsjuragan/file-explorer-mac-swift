@@ -45,7 +45,16 @@ final class IconThemeManager: ObservableObject {
         return svgImage(named: "drive") { themeSVGs.drive }
     }
 
+    func trashIcon(isEmpty: Bool) -> NSImage {
+        let customKey = isEmpty ? "trash_empty" : "trash_full"
+        if let custom = customIcon(named: customKey) ?? customIcon(named: "trash") { return custom }
+        return svgImage(named: customKey) {
+            Self.trashSVG(for: currentTheme, isEmpty: isEmpty)
+        }
+    }
+
     func quickLinkIcon(name: String, icon: QuickLinkIcon) -> NSImage {
+        if icon == .trash { return trashIcon(isEmpty: true) }
         let key = name.lowercased()
         if let custom = customIcon(named: key) { return custom }
         switch key {
@@ -171,6 +180,38 @@ final class IconThemeManager: ObservableObject {
         }
     }
 
+    private static func trashSVG(for theme: IconThemeID, isEmpty: Bool) -> String {
+        let (bodyTop, bodyBot, rim, stripe, accent): (String, String, String, String, String)
+        switch theme {
+        case .mac:
+            (bodyTop, bodyBot, rim, stripe, accent) = ("#ECEFF4", "#CBD3DD", "#98A4B3", "#AEB9C7", "#5E6B7B")
+        case .windowsXP:
+            (bodyTop, bodyBot, rim, stripe, accent) = ("#DDF0FF", "#8DBAE8", "#5E86B5", "#6B9FD4", "#3CB043")
+        case .ubuntu:
+            (bodyTop, bodyBot, rim, stripe, accent) = ("#6E6E6E", "#4A4A4A", "#333333", "#8C8C8C", "#E95420")
+        case .windows, .custom:
+            (bodyTop, bodyBot, rim, stripe, accent) = ("#DCE6F2", "#9FB6D1", "#6D88A8", "#7D9AB8", "#0078D4")
+        }
+        let papers = isEmpty ? "" : """
+          <path d="M13 13l5-6 6 3 4-4 7 7z" fill="#FFFFFF" stroke="#90A4AE" stroke-width="1"/>
+          <path d="M16 14l4-4 4 3 4-3 3 4z" fill="#E3F2FD"/>
+        """
+        return """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+          <defs>
+            <linearGradient id="tr_b" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="\(bodyTop)"/><stop offset="100%" stop-color="\(bodyBot)"/></linearGradient>
+          </defs>
+          \(papers)
+          <path d="M10 13h28l-3 28a3 3 0 0 1-3 3H16a3 3 0 0 1-3-3L10 13z" fill="url(#tr_b)" stroke="\(rim)" stroke-width="1.4"/>
+          <rect x="8" y="10" width="32" height="4" rx="2" fill="\(rim)"/>
+          <path d="M19 10V7.5A1.5 1.5 0 0 1 20.5 6h7A1.5 1.5 0 0 1 29 7.5V10" fill="none" stroke="\(rim)" stroke-width="2"/>
+          <line x1="18" y1="19" x2="19" y2="38" stroke="\(stripe)" stroke-width="2" stroke-linecap="round"/>
+          <line x1="24" y1="19" x2="24" y2="38" stroke="\(accent)" stroke-width="2" stroke-linecap="round"/>
+          <line x1="30" y1="19" x2="29" y2="38" stroke="\(stripe)" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        """
+    }
+
     // MARK: - Custom Icons Folder Support
 
     func defaultCustomFolderURL() -> URL {
@@ -201,6 +242,8 @@ final class IconThemeManager: ObservableObject {
               music.svg           - Music folder
               videos.svg          - Videos folder
               home.svg            - Home page
+              trash_empty.svg     - Empty Trash bin
+              trash_full.svg      - Full Trash bin
               pdf.svg             - PDF files (.pdf)
               doc.svg             - Word / documents (.doc, .docx)
               spreadsheet.svg     - Excel / sheets (.xls, .xlsx, .csv)

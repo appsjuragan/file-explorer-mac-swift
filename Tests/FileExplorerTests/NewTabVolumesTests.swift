@@ -109,4 +109,47 @@ final class NewTabVolumesTests: XCTestCase {
         let rootMenu = builder.sidebarMenu(for: "/", isDrive: true, isEjectable: false)
         XCTAssertFalse(rootMenu.items.map(\.title).contains("Eject"))
     }
+
+    @MainActor
+    func testTrashQuickLinkPathAndContextMenu() {
+        let home = "/Users/tester"
+        let trashPath = PathUtils.trash(homeDir: home)
+        XCTAssertEqual(trashPath, "/Users/tester/.Trash")
+        XCTAssertTrue(PathUtils.isTrash(trashPath, homeDir: home))
+        XCTAssertEqual(PathUtils.displayName(trashPath, homeDir: home), "Trash")
+        XCTAssertEqual(PathUtils.segments(trashPath, homeDir: home).map(\.name), ["Home", "Trash"])
+
+        let prefsStore = ResilientPreferencesStore(directory: tempDir, baseName: "prefs")
+        let prefs = AppPreferences(store: prefsStore)
+        let folderViews = FolderViewStore(directory: tempDir, baseName: "folder-views")
+        let model = ExplorerModel(prefs: prefs, folderViews: folderViews)
+
+        XCTAssertEqual(model.trashLink.name, "Trash")
+        XCTAssertEqual(model.trashLink.icon, .trash)
+        model.pin(model.trashPath)
+        XCTAssertFalse(model.isPinned(model.trashPath))
+
+        let trashMenu = ContextMenuBuilder(model: model).sidebarMenu(for: model.trashPath)
+        let titles = trashMenu.items.map(\.title)
+        XCTAssertTrue(titles.contains("Open"))
+        XCTAssertTrue(titles.contains("Open in new tab"))
+        XCTAssertTrue(titles.contains("Open in new window"))
+        XCTAssertTrue(titles.contains("Empty Trash"))
+        XCTAssertTrue(titles.contains("Properties"))
+
+        let emptyItem = trashMenu.items.first { $0.title == "Empty Trash" }
+        XCTAssertEqual(emptyItem?.isEnabled, !model.isTrashEmpty)
+    }
+
+    @MainActor
+    func testDeletePermanentlyRemovesTemporaryFile() throws {
+        let target = tempDir.appendingPathComponent("trash-target.txt")
+        try Data("bye".utf8).write(to: target)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
+
+        let res = FileSystemService().deletePermanently([target.path])
+        XCTAssertEqual(res.removedCount, 1)
+        XCTAssertTrue(res.failed.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
 }

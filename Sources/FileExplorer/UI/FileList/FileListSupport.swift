@@ -54,8 +54,10 @@ enum FileListKeys {
         let option = flags.contains(.option), command = flags.contains(.command)
 
         switch event.keyCode {
-        case 51:                                   // Backspace → Back (⌘⌫ → delete, like Finder)
-            if command { model.deleteSelection() } else { model.goBack() }
+        case 51:                                   // Backspace → Back (⌘⌫ → delete, ⇧⌘⌫ → empty trash)
+            if command && flags.contains(.shift) { model.emptyTrash() }
+            else if command { model.deleteSelection() }
+            else { model.goBack() }
             return true
         case 117:                                  // Delete (forward) → delete
             model.deleteSelection()
@@ -292,9 +294,27 @@ struct ContextMenuBuilder {
             menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") { WindowRegistry.shared.open([path]) })
             return menu
         }
+        if PathUtils.isTrash(path, homeDir: model.homeDir) {
+            addTrashCommands(to: menu, path: path)
+            return menu
+        }
         addItemCommands(to: menu, path: path, selection: [path], isSidebar: true, isDrive: isDrive,
                         isEjectable: isEjectable, unpinnableQuickLink: unpinnableQuickLink)
         return menu
+    }
+
+    private func addTrashCommands(to menu: NSMenu, path: String) {
+        menu.addItem(ClosureMenuItem("Open", symbol: "arrow.up.forward.app") { model.navigate(to: path) })
+        menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
+        menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") { WindowRegistry.shared.open([path]) })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("Empty Trash", symbol: "trash", enabled: !model.isTrashEmpty) { model.emptyTrash() })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("Copy as path", symbol: "link") { model.copyPaths([path]) })
+        menu.addItem(ClosureMenuItem("Show in Finder", symbol: "folder") { model.revealInFinder(path) })
+        menu.addItem(ClosureMenuItem("Open in Terminal", symbol: "terminal") { model.openTerminal(at: path) })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("Properties", symbol: "info.circle", key: "i", modifiers: .command) { model.showProperties(path) })
     }
 
     // MARK: Inside an archive (read-only)
@@ -331,21 +351,27 @@ struct ContextMenuBuilder {
 
     private func addItemCommands(to menu: NSMenu, path: String, selection: [String], isSidebar: Bool,
                                  isDrive: Bool, isEjectable: Bool, unpinnableQuickLink: Bool) {
+        if !isSidebar && selection.count == 1 && PathUtils.isTrash(path, homeDir: model.homeDir) {
+            addTrashCommands(to: menu, path: path)
+            return
+        }
         let single = selection.count == 1
         let item = isSidebar ? model.resolvedItem(at: path) : model.item(at: path)
         let isFolder = isDrive || (item?.opensAsFolder ?? isSidebar)
         let isArchive = !isSidebar && (item.map { !$0.isDirectory && ArchiveService.isArchiveName($0.name) } ?? false)
         let ejectableSelection = selection.filter { model.canEject($0) }
         let isTargetEjectable = isEjectable || (single && model.canEject(path))
+        let inTrash = !isSidebar && model.isTrash
         let isProtectedMountOrRoot = isDrive || isTargetEjectable || path == "/" || path == "/Volumes" || path == PathUtils.home
 
         menu.addItem(iconRow(
             single: single,
-            canCut: !isProtectedMountOrRoot,
+            canCut: !isProtectedMountOrRoot && !inTrash,
             canCopy: !isDrive && path != "/" && path != PathUtils.home,
             canPaste: isSidebar ? (isFolder && model.canPasteInto(path)) : model.canPaste,
-            canRename: single && !isProtectedMountOrRoot,
+            canRename: single && !isProtectedMountOrRoot && !inTrash,
             canDelete: !isProtectedMountOrRoot,
+            deleteTip: inTrash ? "Delete permanently (Del)" : "Delete (Del)",
             onCut: { model.cut(paths: selection) },
             onCopy: { model.copy(paths: selection) },
             onPaste: { isSidebar ? model.paste(into: path) : model.paste() },
@@ -378,7 +404,7 @@ struct ContextMenuBuilder {
         }
         menu.addItem(.separator())
 
-        if !isProtectedMountOrRoot {
+        if !isProtectedMountOrRoot && !inTrash {
             menu.addItem(ClosureMenuItem("Compress…", symbol: "doc.zipper") {
                 isSidebar ? model.compress(paths: selection, destination: PathUtils.parent(path)) : model.compressSelection()
             })
@@ -400,13 +426,13 @@ struct ContextMenuBuilder {
             menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
         }
 
-        if isFolder && path != "/" {
+        if isFolder && path != "/" && !inTrash {
             let pinned = unpinnableQuickLink || model.isPinned(path)
             menu.addItem(ClosureMenuItem(pinned ? "Unpin from Quick access" : "Pin to Quick access", symbol: pinned ? "pin.slash" : "pin") {
                 pinned ? model.unpin(path) : model.pin(path, name: item?.name)
             })
         }
-        if path != "/" {
+        if path != "/" && !inTrash {
             menu.addItem(categoryMenuItem(for: path, name: item?.name))
         }
         menu.addItem(ClosureMenuItem("Copy as path", symbol: "link") { model.copyPaths(selection) })
@@ -427,6 +453,7 @@ struct ContextMenuBuilder {
         canPaste: Bool,
         canRename: Bool,
         canDelete: Bool,
+        deleteTip: String = "Delete (Del)",
         onCut: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onPaste: @escaping () -> Void,
@@ -441,7 +468,7 @@ struct ContextMenuBuilder {
             button("doc.on.doc", "Copy (⌘C)", enabled: canCopy, onCopy),
             button("doc.on.clipboard", "Paste (⌘V)", enabled: canPaste, onPaste),
             button("pencil", "Rename (F2)", enabled: single && canRename, onRename),
-            button("trash", "Delete (Del)", enabled: canDelete, onDelete)
+            button("trash", deleteTip, enabled: canDelete, onDelete)
         ]
         let stack = NSStackView(views: buttons)
         stack.orientation = .horizontal
@@ -527,12 +554,17 @@ struct ContextMenuBuilder {
             ClosureMenuItem(key.title, checked: model.groupBy == key) { model.setGroupBy(key) }
         }))
         menu.addItem(ClosureMenuItem("Refresh", symbol: "arrow.clockwise", key: "r", modifiers: .command) { model.refresh() })
+        if model.isTrash {
+            menu.addItem(ClosureMenuItem("Empty Trash", symbol: "trash", enabled: !model.isTrashEmpty) { model.emptyTrash() })
+        }
         menu.addItem(.separator())
-        menu.addItem(submenu("New", symbol: "plus", [
-            ClosureMenuItem("Folder", symbol: "folder.badge.plus") { model.createFolder() },
-            ClosureMenuItem("Text Document", symbol: "doc.badge.plus") { model.createTextFile() }
-        ]))
-        menu.addItem(ClosureMenuItem("Paste", symbol: "doc.on.clipboard", enabled: model.canPaste) { model.paste() })
+        if !model.isTrash {
+            menu.addItem(submenu("New", symbol: "plus", [
+                ClosureMenuItem("Folder", symbol: "folder.badge.plus") { model.createFolder() },
+                ClosureMenuItem("Text Document", symbol: "doc.badge.plus") { model.createTextFile() }
+            ]))
+            menu.addItem(ClosureMenuItem("Paste", symbol: "doc.on.clipboard", enabled: model.canPaste) { model.paste() })
+        }
         menu.addItem(ClosureMenuItem("Undo", symbol: "arrow.uturn.backward", enabled: !model.undoStack.isEmpty) { model.undo() })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Open in Terminal", symbol: "terminal") { model.openTerminal() })

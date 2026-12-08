@@ -83,7 +83,7 @@ private struct TabButton: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: tab.path == PathUtils.home ? "house" : "folder")
+            Image(systemName: tab.path == PathUtils.home ? "house" : (PathUtils.isTrash(tab.path, homeDir: model.homeDir) ? "trash" : "folder"))
                 .font(.system(size: 12))
                 .foregroundStyle(isActive ? Color.primary.opacity(0.75) : (theme.titleBarText ?? Color.primary).opacity(0.88))
             Text(title)

@@ -25,6 +25,10 @@ struct ExplorerCommands: Commands {
             Divider()
             Button("Properties") { model?.showProperties() }.keyboardShortcut("i").disabled(model == nil)
             Divider()
+            Button("Empty Trash…") { model?.emptyTrash() }
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                .disabled(model?.isTrashEmpty ?? true)
+            Divider()
             Button("Close Tab") { closeTab() }.keyboardShortcut("w").disabled(model == nil)
         }
 

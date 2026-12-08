@@ -5,6 +5,14 @@ enum PathUtils {
     /// Sentinel "path" for the virtual Home page. Never read from disk.
     static let home = "home://"
 
+    static func trash(homeDir: String = NSHomeDirectory()) -> String {
+        join(homeDir, ".Trash")
+    }
+
+    static func isTrash(_ path: String, homeDir: String = NSHomeDirectory()) -> Bool {
+        !homeDir.isEmpty && standardized(path) == standardized(trash(homeDir: homeDir))
+    }
+
     static func basename(_ path: String) -> String {
         if path == "/" { return "/" }
         let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
@@ -59,6 +67,7 @@ enum PathUtils {
         if path == home { return "Home" }
         if path == "/" { return "Macintosh HD" }
         if !homeDir.isEmpty && path == homeDir { return "Home" }
+        if isTrash(path, homeDir: homeDir) { return "Trash" }
         if path.hasPrefix("/Volumes/") {
             let rest = path.dropFirst("/Volumes/".count)
             if !rest.contains("/") { return String(rest) }
@@ -84,7 +93,12 @@ enum PathUtils {
         if !homeDir.isEmpty && isInside(path, root: homeDir) {
             let homeParts = homeDir.split(separator: "/").count
             var collapsed = [Segment(name: "Home", path: homeDir)]
-            if segs.count > homeParts + 1 { collapsed += segs[(homeParts + 1)...] }
+            if segs.count > homeParts + 1 {
+                let trashPath = standardized(trash(homeDir: homeDir))
+                collapsed += segs[(homeParts + 1)...].map { seg in
+                    standardized(seg.path) == trashPath ? Segment(name: "Trash", path: seg.path) : seg
+                }
+            }
             return collapsed
         }
         return segs

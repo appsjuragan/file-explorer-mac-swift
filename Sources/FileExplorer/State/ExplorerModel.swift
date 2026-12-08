@@ -33,8 +33,11 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private let cloud: CloudService
     private let archives: ArchiveService
     private let watcher = DirectoryWatcher()
+    private let trashWatcher = DirectoryWatcher()
     private var bag = Set<AnyCancellable>()
     private var started = false
+
+    static let trashDidChangeNotification = Notification.Name("fe.trashDidChange")
 
     // MARK: Navigation
     @Published private(set) var tabs: [Tab]
@@ -58,6 +61,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     // MARK: Sidebar data
     @Published private(set) var quickLinks: [QuickLink] = []
+    @Published private(set) var trashItemCount = 0
     @Published private(set) var drives: [DriveItem] = []
     @Published private(set) var cloudRoots: [CloudRoot] = []
     @Published var renamingCategoryID: String?
@@ -188,10 +192,18 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 self?.reloadCurrentDirectorySilently()
             }
         }
+        trashWatcher.onChange = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshTrashStatus()
+                if self.isTrash { self.reloadCurrentDirectorySilently() }
+            }
+        }
     }
 
     deinit {
         watcher.stop()
+        trashWatcher.stop()
     }
 
     // MARK: - Settings (backed by shared preferences + per-folder views)
@@ -355,6 +367,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     var isHome: Bool { currentPath == PathUtils.home }
+    var trashPath: String { PathUtils.trash(homeDir: homeDir) }
+    var isTrash: Bool { PathUtils.isTrash(currentPath, homeDir: homeDir) }
+    var isTrashEmpty: Bool { trashItemCount == 0 }
+    var trashLink: QuickLink { QuickLink(name: "Trash", path: trashPath, icon: .trash) }
     var activeTab: Tab { tabs.first { $0.id == activeTabID } ?? tabs[0] }
     /// Selected items in display order. Called from view bodies, so it must not scan the folder.
     var selectedItems: [FileItem] { selectionDigest.items }
@@ -368,9 +384,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
     /// The visible item at `path`, if any.
     func item(at path: String) -> FileItem? { indexByPath[path].map { visibleItems[$0] } }
     var isInArchive: Bool { archiveLocation != nil }
-    var canPaste: Bool { !isHome && !isInArchive && (clipboard != nil || osClipboardHasFiles) }
+    var canPaste: Bool { !isHome && !isInArchive && !isTrash && (clipboard != nil || osClipboardHasFiles) }
     /// Commands that change the current folder (new, rename, delete, cut) need a real one.
-    var canModifyContents: Bool { !isHome && !isInArchive }
+    var canModifyContents: Bool { !isHome && !isInArchive && !isTrash }
 
     private static let readOnlyArchiveMessage = "Archives are read-only. Extract the items to change them."
     private static let archivePreviewBytes = 64 * 1024
@@ -383,18 +399,28 @@ final class ExplorerModel: ObservableObject, Identifiable {
         WindowRegistry.shared.register(self)
         refreshClipboardStatus()
         loadLocations()
+        refreshTrashStatus()
+        trashWatcher.watch(path: trashPath)
 
         let center = NotificationCenter.default
         center.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
                 self?.refreshClipboardStatus()
+                self?.refreshTrashStatus()
                 self?.reloadCurrentDirectorySilently()
+            }.store(in: &bag)
+        center.publisher(for: Self.trashDidChangeNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.refreshTrashStatus()
+                if self.isTrash { self.reloadCurrentDirectorySilently() }
             }.store(in: &bag)
         let ws = NSWorkspace.shared.notificationCenter
         ws.publisher(for: NSWorkspace.didMountNotification)
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.loadLocations()
+                self.refreshTrashStatus()
                 if self.currentPath == "/Volumes" { self.reloadCurrentDirectorySilently() }
             }.store(in: &bag)
         ws.publisher(for: NSWorkspace.didUnmountNotification)
@@ -404,6 +430,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
                     self.handleVolumeUnmounted(PathUtils.standardized(url.path))
                 }
                 self.loadLocations()
+                self.refreshTrashStatus()
                 if self.currentPath == "/Volumes" { self.reloadCurrentDirectorySilently() }
             }.store(in: &bag)
 
@@ -992,12 +1019,16 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func canPasteInto(_ destination: String) -> Bool {
-        destination != PathUtils.home && archives.location(for: destination) == nil && (clipboard != nil || osClipboardHasFiles)
+        destination != PathUtils.home
+            && !PathUtils.isTrash(destination, homeDir: homeDir)
+            && archives.location(for: destination) == nil
+            && (clipboard != nil || osClipboardHasFiles)
     }
 
     func paste(into destination: String? = nil) {
         let target = destination ?? currentPath
         guard target != PathUtils.home else { return }
+        guard !PathUtils.isTrash(target, homeDir: homeDir) else { return }
         guard archives.location(for: target) == nil else { flash(Self.readOnlyArchiveMessage); return }
         // The OS pasteboard is the source of truth, so files copied in Finder paste here too.
         // Our own clipboard only upgrades a paste of our own cut to a move.
@@ -1106,12 +1137,69 @@ final class ExplorerModel: ObservableObject, Identifiable {
                     if !r.failed.isEmpty { throw FileOpError("Couldn't undo: \(r.failed.joined(separator: ", "))") }
                 }
             }
+            let hadTrashRestore: Bool
+            if case .trash = entry { hadTrashRestore = true } else { hadTrashRestore = false }
             if case .failure(let error)? = result { self?.flash(error.message) }
+            if hadTrashRestore || (self?.isTrash == true) {
+                self?.refreshTrashStatus()
+                NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
+            }
             self?.refresh()
         }
     }
 
-    // MARK: - Rename / create / delete
+    // MARK: - Rename / create / delete / Trash
+
+    func refreshTrashStatus() {
+        let fs = fs
+        Task { [weak self] in
+            let count = await Task.detached(priority: .utility) { fs.trashItemCount() }.value
+            guard let self, self.trashItemCount != count else { return }
+            self.trashItemCount = count
+        }
+    }
+
+    func emptyTrash() {
+        guard operation == nil else { return }
+        let fs = fs
+        Task { [weak self] in
+            let count = await Task.detached(priority: .utility) { fs.trashItemCount() }.value
+            guard let self else { return }
+            self.trashItemCount = count
+            guard count > 0 else {
+                self.flash("The Trash is already empty.")
+                return
+            }
+            let confirmed = SystemActions.confirm(
+                title: "Empty the Trash?",
+                message: "Are you sure you want to permanently erase the items in the Trash? You can't undo this action.",
+                actionTitle: "Empty Trash"
+            )
+            guard confirmed else { return }
+            self.operation = OpProgress(op: .delete, done: 0, total: count, name: "")
+            let sink = self.progressSink()
+            let outcome = await self.background { fs.emptyTrash(progress: sink) }
+            self.operation = nil
+            switch outcome {
+            case .failure(let error):
+                self.flash(error.message)
+            case .success(let res):
+                self.undoStack.removeAll {
+                    if case .trash = $0 { return true }
+                    return false
+                }
+                if !res.failed.isEmpty {
+                    self.flash("Couldn't remove: \(res.failed.joined(separator: ", "))")
+                } else {
+                    self.flash("Emptied Trash")
+                }
+            }
+            if self.isTrash { self.selection = [] }
+            self.refreshTrashStatus()
+            NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
+            self.refresh()
+        }
+    }
 
     func beginRename(_ path: String? = nil) {
         guard let target = path ?? (selection.count == 1 ? selection.first : nil) else { return }
@@ -1186,6 +1274,36 @@ final class ExplorerModel: ObservableObject, Identifiable {
             flash(Self.readOnlyArchiveMessage)
             return
         }
+        let trashRoot = trashPath
+        let insideTrash = paths.allSatisfy { PathUtils.isInside($0, root: trashRoot) }
+        if insideTrash {
+            let subject = paths.count == 1 ? "“\(PathUtils.basename(paths[0]))”" : "\(paths.count) items"
+            guard SystemActions.confirm(
+                title: "Delete \(subject) permanently?",
+                message: "You can't undo this action.",
+                actionTitle: "Delete Permanently"
+            ) else { return }
+            let fs = fs
+            let parents = Set(paths.map(PathUtils.parent))
+            operation = OpProgress(op: .delete, done: 0, total: paths.count, name: "")
+            let sink = progressSink()
+            Task { [weak self] in
+                let result = await self?.background { fs.deletePermanently(paths, progress: sink) }
+                guard let self else { return }
+                self.operation = nil
+                if case .success(let res) = result, !res.failed.isEmpty {
+                    self.flash("Couldn't delete: \(res.failed.joined(separator: ", "))")
+                } else if case .failure(let err) = result {
+                    self.flash(err.message)
+                }
+                parents.forEach { self.reloadTreeBranch(for: $0) }
+                self.selection.subtract(paths)
+                self.refreshTrashStatus()
+                NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
+                self.refresh()
+            }
+            return
+        }
         let fs = fs
         let parents = Set(paths.map(PathUtils.parent))
         Task { [weak self] in
@@ -1200,6 +1318,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 }
             }
             self.selection.subtract(paths)
+            self.refreshTrashStatus()
+            NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
             self.refresh()
         }
     }
@@ -1666,7 +1786,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func isPinned(_ path: String) -> Bool { pinnedLinks.contains { $0.path == path } }
 
     func pin(_ path: String, name: String? = nil) {
-        guard !isPinned(path) else { return }
+        guard !PathUtils.isTrash(path, homeDir: homeDir), !isPinned(path) else { return }
         prefs.value.pinnedLinks.append(QuickLink(name: name ?? PathUtils.basename(path), path: path, icon: .documents))
     }
 
@@ -1971,6 +2091,27 @@ final class WindowRegistry {
     func takePendingSetup() -> Bool {
         defer { isSetupPending = false }
         return isSetupPending
+    }
+
+    /// Triggers Empty Trash in the active window (or opens one if none is open).
+    func emptyTrash() {
+        if let target = active ?? boxes.compactMap(\.model).last {
+            target.window?.makeKeyAndOrderFront(nil)
+            target.emptyTrash()
+            return
+        }
+        Task {
+            let fs = FileSystemService()
+            let count = await Task.detached(priority: .utility) { fs.trashItemCount() }.value
+            guard count > 0 else { return }
+            guard SystemActions.confirm(
+                title: "Empty the Trash?",
+                message: "Are you sure you want to permanently erase the items in the Trash? You can't undo this action.",
+                actionTitle: "Empty Trash"
+            ) else { return }
+            _ = await Task.detached(priority: .userInitiated) { fs.emptyTrash() }.value
+            NotificationCenter.default.post(name: ExplorerModel.trashDidChangeNotification, object: nil)
+        }
     }
 
     /// Opens each path in a new tab (a file opens its folder). Before any window exists,

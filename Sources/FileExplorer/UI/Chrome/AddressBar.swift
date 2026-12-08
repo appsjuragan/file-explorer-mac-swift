@@ -74,7 +74,8 @@ struct AddressBar: View {
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
-                    Image(systemName: model.isHome ? "house" : "folder").foregroundStyle(.secondary).padding(.trailing, 6)
+                    Image(systemName: model.isHome ? "house" : (model.isTrash ? "trash" : "folder"))
+                        .foregroundStyle(.secondary).padding(.trailing, 6)
                     ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                         if index > 0 { Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary) }
                         Button(segment.name) { model.navigate(to: segment.path) }

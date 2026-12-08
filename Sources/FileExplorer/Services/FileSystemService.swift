@@ -266,6 +266,74 @@ struct FileSystemService: Sendable {
         return result
     }
 
+    struct EmptyTrashResult: Sendable {
+        var removedCount: Int = 0
+        var failed: [String] = []
+    }
+
+    func trashLocations() -> [URL] {
+        var urls: [URL] = []
+        if let homeTrash = try? fm.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false) {
+            urls.append(homeTrash)
+        } else {
+            urls.append(URL(fileURLWithPath: PathUtils.trash(homeDir: homeDirectory), isDirectory: true))
+        }
+        let uid = String(getuid())
+        if let volumes = fm.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) {
+            for vol in volumes where vol.path != "/" {
+                let volTrash = vol.appendingPathComponent(".Trashes", isDirectory: true).appendingPathComponent(uid, isDirectory: true)
+                if isDirectory(volTrash.path) {
+                    urls.append(volTrash)
+                }
+            }
+        }
+        return urls
+    }
+
+    func trashItemCount() -> Int {
+        var count = 0
+        for dir in trashLocations() {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            count += names.filter { $0 != ".DS_Store" }.count
+        }
+        return count
+    }
+
+    func emptyTrash(progress: (@Sendable (OpProgress) -> Void)? = nil) -> EmptyTrashResult {
+        var targets: [URL] = []
+        for dir in trashLocations() {
+            guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { continue }
+            for url in urls where url.lastPathComponent != ".DS_Store" {
+                targets.append(url)
+            }
+        }
+        return deleteURLsPermanently(targets, progress: progress)
+    }
+
+    func deletePermanently(_ paths: [String], progress: (@Sendable (OpProgress) -> Void)? = nil) -> EmptyTrashResult {
+        deleteURLsPermanently(paths.map { URL(fileURLWithPath: $0) }, progress: progress)
+    }
+
+    private func deleteURLsPermanently(_ targets: [URL], progress: (@Sendable (OpProgress) -> Void)? = nil) -> EmptyTrashResult {
+        var result = EmptyTrashResult()
+        let reporter = ProgressThrottle(progress)
+        for (idx, url) in targets.enumerated() {
+            if Task.isCancelled { break }
+            let name = url.lastPathComponent
+            reporter.report(OpProgress(op: .delete, done: idx, total: targets.count, name: name))
+            do {
+                try fm.removeItem(at: url)
+                result.removedCount += 1
+            } catch {
+                result.failed.append(name)
+            }
+        }
+        if !targets.isEmpty {
+            reporter.report(OpProgress(op: .delete, done: targets.count, total: targets.count, name: ""))
+        }
+        return result
+    }
+
     /// Puts items back where they came from (Undo of a delete or move). If the original
     /// path is taken again, the item is restored next to it under a unique name.
     func restore(_ moves: [FileMove]) throws {

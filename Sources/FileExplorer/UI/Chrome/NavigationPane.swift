@@ -90,6 +90,7 @@ private struct NavStructureKey: Equatable {
     let thisPCCollapsed: Bool
     let quickLinks: [QuickLink]
     let pinnedLinks: [QuickLink]
+    let isTrashEmpty: Bool
     let categories: [SidebarCategory]
     let drives: [DriveItem]
     let cloudRoots: [CloudRoot]
@@ -564,6 +565,7 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
             thisPCCollapsed: model.thisPCCollapsed,
             quickLinks: model.quickLinks,
             pinnedLinks: model.pinnedLinks,
+            isTrashEmpty: model.isTrashEmpty,
             categories: model.categories,
             drives: model.drives,
             cloudRoots: model.cloudRoots,
@@ -613,6 +615,7 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
             for link in model.pinnedLinks {
                 appendQuickLink(link, unpinnable: true, to: &result)
             }
+            appendQuickLink(model.trashLink, unpinnable: false, to: &result)
         }
 
         for category in model.categories {
@@ -690,9 +693,14 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
 
     private func appendQuickLink(_ link: QuickLink, unpinnable: Bool, to result: inout [NavEntry]) {
         let path = link.path
-        let isFolder = path != PathUtils.home
+        let isTrash = link.icon == .trash
+        let isFolder = path != PathUtils.home && !isTrash
         let isExpanded = isFolder && model.isTreeExpanded(path)
         let children = isFolder ? model.treeChildren[path] : nil
+        let trashDetail: String? = isTrash ? (model.isTrashEmpty ? nil : "\(model.trashItemCount)") : nil
+        let trashTooltip: String = isTrash
+            ? (model.isTrashEmpty ? "Trash — Empty" : "Trash — \(model.trashItemCount) item\(model.trashItemCount == 1 ? "" : "s")")
+            : path
         let node = NavNode(
             id: "qa:" + path,
             name: link.name,
@@ -701,8 +709,8 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
             expandable: isFolder && children?.isEmpty != true,
             isExpanded: isExpanded,
             kind: .quickLink(link, unpinnable: unpinnable),
-            detail: nil,
-            tooltip: path
+            detail: trashDetail,
+            tooltip: trashTooltip
         )
         result.append(.node(node))
         if isExpanded {
@@ -853,6 +861,9 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
         let icons = IconProvider.shared
         switch node.kind {
         case .quickLink(let link, _):
+            if link.icon == .trash {
+                return (icons.listSized(icons.trashIcon(isEmpty: model.isTrashEmpty)), nil)
+            }
             return (icons.listSized(icons.quickLinkIcon(link)), nil)
         case .categoryItem:
             return (icons.listSized(icons.folderIcon), nil)
@@ -954,6 +965,11 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
                 setDropTargetRow(nil)
                 return []
             }
+            if PathUtils.isTrash(node.path, homeDir: model.homeDir) {
+                let canTrash = !sources.contains { PathUtils.isInside($0, root: node.path) }
+                setDropTargetRow(canTrash ? row : nil)
+                return canTrash ? .move : []
+            }
             let isCopy = DropHelper.isCopyModifier(info: info)
             let op = model.dropOperation(sources: sources, destination: node.path, copyModifier: isCopy)
             guard model.canAccept(sources: sources, destination: node.path, op: op) else {
@@ -983,6 +999,11 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
 
         case .node(let node):
             guard node.path != PathUtils.home else { return false }
+            if PathUtils.isTrash(node.path, homeDir: model.homeDir) {
+                guard !sources.contains(where: { PathUtils.isInside($0, root: node.path) }) else { return false }
+                model.delete(paths: sources)
+                return true
+            }
             let isCopy = DropHelper.isCopyModifier(info: info)
             let op = model.dropOperation(sources: sources, destination: node.path, copyModifier: isCopy)
             guard model.canAccept(sources: sources, destination: node.path, op: op) else { return false }

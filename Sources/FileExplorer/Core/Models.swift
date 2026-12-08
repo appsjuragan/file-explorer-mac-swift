@@ -35,7 +35,7 @@ struct FileItem: Identifiable, Hashable {
 // MARK: - Sidebar
 
 enum QuickLinkIcon: String, Codable {
-    case home, desktop, documents, downloads, pictures, music, videos, applications
+    case home, desktop, documents, downloads, pictures, music, videos, applications, trash
 
     var symbol: String {
         switch self {
@@ -47,6 +47,7 @@ enum QuickLinkIcon: String, Codable {
         case .music: return "music.note"
         case .videos: return "film"
         case .applications: return "square.grid.2x2"
+        case .trash: return "trash"
         }
     }
 }
@@ -202,7 +203,7 @@ struct PendingCompression: Identifiable {
 }
 
 enum OpKind: String {
-    case copy, move, download, compress, extract, decompress
+    case copy, move, download, compress, extract, decompress, delete
 
     var verb: String {
         switch self {
@@ -212,6 +213,7 @@ enum OpKind: String {
         case .compress: return "Compressing"
         case .extract: return "Extracting"
         case .decompress: return "Decompressing"
+        case .delete: return "Deleting"
         }
     }
 }

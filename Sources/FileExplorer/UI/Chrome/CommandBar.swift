@@ -18,14 +18,24 @@ struct CommandBar: View {
         HStack(spacing: 2) {
             newMenu
             BarSeparator()
-            IconButton(symbol: "scissors", help: "Cut (⌘X)") { model.cutSelection() }.disabled(!hasSelection || model.isInArchive)
+            IconButton(symbol: "scissors", help: "Cut (⌘X)") { model.cutSelection() }.disabled(!hasSelection || !canModify)
             IconButton(symbol: "doc.on.doc", help: "Copy (⌘C)") { model.copySelection() }.disabled(!hasSelection)
             IconButton(symbol: "doc.on.clipboard", help: "Paste (⌘V)") { model.paste() }.disabled(!model.canPaste)
-            IconButton(symbol: "pencil", help: "Rename (F2)") { model.beginRename() }.disabled(!hasSingle || model.isInArchive)
+            IconButton(symbol: "pencil", help: "Rename (F2)") { model.beginRename() }.disabled(!hasSingle || !canModify)
             IconButton(symbol: "square.and.arrow.up", help: "Share") {
                 if let view = model.window?.contentView { model.share(from: view) }
             }.disabled(!hasSelection || model.isInArchive)
-            IconButton(symbol: "trash", help: "Delete (Del)") { model.deleteSelection() }.disabled(!hasSelection || model.isInArchive)
+            IconButton(symbol: "trash", help: model.isTrash ? "Delete permanently (Del)" : "Delete (Del)") { model.deleteSelection() }
+                .disabled(!hasSelection || model.isInArchive)
+            if model.isTrash {
+                BarSeparator()
+                Button { model.emptyTrash() } label: {
+                    Label("Empty Trash", systemImage: "trash").font(.system(size: 12))
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.isTrashEmpty)
+                .help("Permanently remove all items in the Trash (⇧⌘⌫)")
+            }
             if model.isInArchive {
                 BarSeparator()
                 Button { model.extractSelection() } label: {
@@ -208,7 +218,7 @@ struct CommandBar: View {
             Button("Decompress in place") { model.decompressSelectionInPlace() }.disabled(!hasSelection || !canModify)
             Button(model.isInArchive ? "Extract…" : "Extract all") { model.extractSelection() }.disabled(!canExtract)
             Divider()
-            Button("Open in Terminal") { model.openTerminal() }.disabled(!canModify)
+            Button("Open in Terminal") { model.openTerminal() }.disabled(model.isHome || model.isInArchive)
             Button("Properties") { model.showProperties() }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 14))

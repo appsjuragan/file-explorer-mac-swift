@@ -24,6 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // The Finder "reveal" Apple event: class 'misc', id 'mvis', files in the direct object '----'.
     private static let revealEventClass: AEEventClass = 0x6D69_7363
     private static let revealEventID: AEEventID = 0x6D76_6973
+    // The Finder "empty" Apple event: class 'fndr', id 'empt'.
+    private static let finderEventClass: AEEventClass = 0x666E_6472
+    private static let emptyTrashEventID: AEEventID = 0x656D_7074
     private static let directObjectKeyword: AEKeyword = 0x2D2D_2D2D
     private static let senderProcessKeyword: AEKeyword = 0x7370_6964        // 'spid'
     /// Requests from these come from the user picking this app in particular ("Open With",
@@ -38,6 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleRevealEvent(_:withReplyEvent:)),
             forEventClass: Self.revealEventClass, andEventID: Self.revealEventID)
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(handleEmptyTrashEvent(_:withReplyEvent:)),
+            forEventClass: Self.finderEventClass, andEventID: Self.emptyTrashEventID)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -101,5 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let paths = urls.filter(\.isFileURL).map(\.path)
         FinderTakeover.shared.show(paths, isExplicitUserChoice: false)
+    }
+
+    /// Handles the Finder `empty` Apple event (`fndr`/`empt`) to empty the Trash.
+    @objc private func handleEmptyTrashEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        WindowRegistry.shared.emptyTrash()
     }
 }
