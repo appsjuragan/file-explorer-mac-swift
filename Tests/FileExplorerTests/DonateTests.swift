@@ -56,7 +56,7 @@ final class DonateTests: XCTestCase {
 
         let priv = P256.Signing.PrivateKey()
         let pubBase64 = priv.publicKey.x963Representation.base64EncodedString()
-        let service = DonationService(endpoint: "http://127.0.0.1:8787", pinnedPublicKeyBase64: pubBase64)
+        let service = DonationService(endpoint: "http://127.0.0.1:33343", pinnedPublicKeyBase64: pubBase64)
         let model = ExplorerModel(prefs: prefs, folderViews: folderViews, donationService: service)
 
         XCTAssertFalse(model.isDonationSupporter)
@@ -82,5 +82,26 @@ final class DonateTests: XCTestCase {
         XCTAssertTrue(model.isDonationSupporter)
         let cleanMenu = ContextMenuBuilder(model: model, shouldShowDonateReminder: { true }).sidebarMenu(for: tempDir.path)
         XCTAssertFalse(cleanMenu.items.map(\.title).contains("Support File Explorer — Remove Reminders…"))
+    }
+
+    func testQrisAndRecallCodableModelsDecode() throws {
+        let sessionJSON = Data("""
+        {
+          "mode": "qris",
+          "sessionId": "qris_123",
+          "cliTrxNumber": "FEABC",
+          "qrisInvoiceId": "413255111",
+          "qrisNmid": "ID1020021181745",
+          "qrisRequestDate": "2026-12-16 12:00:00",
+          "qrisContent": "000201010212",
+          "amountIdr": 25000,
+          "expiresAt": 1797400000,
+          "emailMasked": "us***@example.com"
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(QrisDonationSession.self, from: sessionJSON)
+        XCTAssertEqual(decoded.qrisInvoiceId, "413255111")
+        XCTAssertEqual(decoded.amountIdr, 25_000)
+        XCTAssertFalse(decoded.isDemo)
     }
 }

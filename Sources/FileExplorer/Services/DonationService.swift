@@ -27,6 +27,52 @@ struct DonationActivationResult: Equatable, Sendable {
     let license: StoredDonationLicense?
 }
 
+/// Active QRIS invoice created by the backend via QRIS.id Open API (or local sandbox).
+struct QrisDonationSession: Decodable, Equatable, Sendable {
+    let mode: String
+    let sessionId: String
+    let cliTrxNumber: String
+    let qrisInvoiceId: String
+    let qrisNmid: String
+    let qrisRequestDate: String
+    let qrisContent: String
+    let amountIdr: Int
+    let expiresAt: Int
+    let emailMasked: String
+
+    var isDemo: Bool { mode == "qris-demo" }
+}
+
+/// Result of checking QRIS payment status on the backend.
+struct QrisStatusResult: Decodable, Equatable, Sendable {
+    let status: String
+    let paid: Bool
+    let key: String?
+    let keyPreview: String?
+    let tier: String?
+    let emailMasked: String?
+    let paymentMethod: String?
+    let customerName: String?
+    let paidAt: String?
+    let expiresAt: Int?
+    let throttled: Bool?
+    let message: String?
+}
+
+/// Supporter key returned when recalling via Email + PIN.
+struct RecalledDonationKey: Decodable, Equatable, Identifiable, Sendable {
+    let key: String
+    let keyPreview: String
+    let tier: String
+    let amountIdr: Int
+    let currency: String
+    let createdAt: Int
+    let devicesCount: Int
+    let maxDevices: Int
+
+    var id: String { key }
+}
+
 /// Performs authenticated ephemeral ECDH (P-256) + HKDF-SHA256 + AES-256-GCM key exchange
 /// against `file-explorer-donate` and verifies ECDSA P-256 signatures using the pinned root key.
 enum DonationCrypto {
@@ -204,7 +250,7 @@ final class DonationService: Sendable {
         if let env = ProcessInfo.processInfo.environment["FE_DONATE_URL"], !env.trimmingCharacters(in: .whitespaces).isEmpty {
             return env.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/$", with: "", options: .regularExpression)
         }
-        return "http://127.0.0.1:8787"
+        return "http://127.0.0.1:33343"
     }
 
     let endpoint: String
@@ -247,28 +293,9 @@ final class DonationService: Sendable {
             throw DonationError("Enter your donation key.")
         }
 
-        let kex = try await establishSession(deviceId: deviceId)
-        let reqPayload = ActivateRequestPayload(
-            challengeId: kex.challengeId,
-            key: normalizedKey,
-            deviceId: deviceId,
-            appVersion: appVersion
-        )
-        let encryptedReq = try DonationCrypto.encrypt(reqPayload, sessionKey: kex.sessionKey, aad: kex.challengeId)
-        let envelope = EncryptedEnvelopeRequest(
-            challengeId: kex.challengeId,
-            iv: encryptedReq.iv,
-            ciphertext: encryptedReq.ciphertext,
-            tag: encryptedReq.tag
-        )
-
-        let encryptedResp: EncryptedBoxPayload = try await postJSON(path: "/api/v1/license/activate", body: envelope)
-        let resp = try DonationCrypto.decrypt(
-            encryptedResp,
-            as: ActivateDecryptedResponse.self,
-            sessionKey: kex.sessionKey,
-            aad: "\(kex.challengeId):resp"
-        )
+        let resp: ActivateDecryptedResponse = try await postEncrypted(path: "/api/v1/license/activate", deviceId: deviceId) {
+            ActivateRequestPayload(challengeId: $0, key: normalizedKey, deviceId: deviceId, appVersion: appVersion)
+        }
 
         guard resp.valid, let sig = resp.entitlementSignature else {
             return DonationActivationResult(valid: false, message: resp.message ?? "Key validation failed.", license: nil)
@@ -288,8 +315,52 @@ final class DonationService: Sendable {
 
     /// Deactivates a key on this Mac over an authenticated ECDH+AES-GCM session.
     func deactivate(key: String, deviceId: String) async throws -> String {
+        let resp: DeactivateDecryptedResponse = try await postEncrypted(path: "/api/v1/license/deactivate", deviceId: deviceId) {
+            DeactivateRequestPayload(challengeId: $0, key: key, deviceId: deviceId)
+        }
+        return resp.message ?? "Key deactivated on this Mac."
+    }
+
+    /// Creates a QRIS dynamic invoice in the backend (which communicates with QRIS.id).
+    func createQrisDonation(amountIdr: Int, email: String, pin: String) async throws -> QrisDonationSession {
+        let req = QrisCheckoutRequest(
+            amountIdr: amountIdr,
+            email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            pin: pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        return try await postJSON(path: "/api/v1/donations/qris/checkout", body: req)
+    }
+
+    /// Checks whether a QRIS invoice has been paid; when paid, returns the issued key directly.
+    func checkQrisStatus(sessionId: String) async throws -> QrisStatusResult {
+        try await postJSON(path: "/api/v1/donations/qris/status", body: QrisStatusRequest(sessionId: sessionId))
+    }
+
+    /// Completes a sandbox QRIS payment in demo mode and returns the issued key directly.
+    func completeDemoQris(sessionId: String) async throws -> QrisStatusResult {
+        try await postJSON(path: "/api/v1/donations/qris/demo-complete", body: QrisStatusRequest(sessionId: sessionId))
+    }
+
+    /// Recalls supporter keys matching Email + PIN over an authenticated ECDH+AES-GCM channel.
+    func recallKeys(email: String, pin: String, deviceId: String) async throws -> [RecalledDonationKey] {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resp: RecallDecryptedResponse = try await postEncrypted(path: "/api/v1/donations/recall-secure", deviceId: deviceId) {
+            RecallRequestPayload(challengeId: $0, deviceId: deviceId, email: cleanEmail, pin: cleanPin)
+        }
+        guard resp.valid else {
+            throw DonationError(resp.message ?? "No matching supporter key found for that email and PIN.")
+        }
+        return resp.keys
+    }
+
+    private func postEncrypted<ReqPayload: Encodable, RespPayload: Decodable>(
+        path: String,
+        deviceId: String,
+        buildPayload: (String) -> ReqPayload
+    ) async throws -> RespPayload {
         let kex = try await establishSession(deviceId: deviceId)
-        let reqPayload = DeactivateRequestPayload(challengeId: kex.challengeId, key: key, deviceId: deviceId)
+        let reqPayload = buildPayload(kex.challengeId)
         let encryptedReq = try DonationCrypto.encrypt(reqPayload, sessionKey: kex.sessionKey, aad: kex.challengeId)
         let envelope = EncryptedEnvelopeRequest(
             challengeId: kex.challengeId,
@@ -297,14 +368,13 @@ final class DonationService: Sendable {
             ciphertext: encryptedReq.ciphertext,
             tag: encryptedReq.tag
         )
-        let encryptedResp: EncryptedBoxPayload = try await postJSON(path: "/api/v1/license/deactivate", body: envelope)
-        let resp = try DonationCrypto.decrypt(
+        let encryptedResp: EncryptedBoxPayload = try await postJSON(path: path, body: envelope)
+        return try DonationCrypto.decrypt(
             encryptedResp,
-            as: DeactivateDecryptedResponse.self,
+            as: RespPayload.self,
             sessionKey: kex.sessionKey,
             aad: "\(kex.challengeId):resp"
         )
-        return resp.message ?? "Key deactivated on this Mac."
     }
 
     private func establishSession(deviceId: String) async throws -> (challengeId: String, sessionKey: SymmetricKey) {
@@ -418,6 +488,29 @@ private struct ActivateDecryptedResponse: Decodable {
 private struct DeactivateDecryptedResponse: Decodable {
     let deactivated: Bool
     let remainingDevices: Int?
+    let message: String?
+}
+
+private struct QrisCheckoutRequest: Encodable {
+    let amountIdr: Int
+    let email: String
+    let pin: String
+}
+
+private struct QrisStatusRequest: Encodable {
+    let sessionId: String
+}
+
+private struct RecallRequestPayload: Encodable {
+    let challengeId: String
+    let deviceId: String
+    let email: String
+    let pin: String
+}
+
+private struct RecallDecryptedResponse: Decodable {
+    let valid: Bool
+    let keys: [RecalledDonationKey]
     let message: String?
 }
 

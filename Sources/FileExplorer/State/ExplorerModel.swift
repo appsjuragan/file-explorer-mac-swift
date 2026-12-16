@@ -2042,6 +2042,22 @@ final class ExplorerModel: ObservableObject, Identifiable {
         return message
     }
 
+    func createQrisDonation(amountIdr: Int, email: String, pin: String) async throws -> QrisDonationSession {
+        try await donationService.createQrisDonation(amountIdr: amountIdr, email: email, pin: pin)
+    }
+
+    func checkQrisDonationStatus(sessionId: String) async throws -> QrisStatusResult {
+        try await donationService.checkQrisStatus(sessionId: sessionId)
+    }
+
+    func completeDemoQrisDonation(sessionId: String) async throws -> QrisStatusResult {
+        try await donationService.completeDemoQris(sessionId: sessionId)
+    }
+
+    func recallDonationKeys(email: String, pin: String) async throws -> [RecalledDonationKey] {
+        try await donationService.recallKeys(email: email, pin: pin, deviceId: donationDeviceId)
+    }
+
     private func recheckDonationLicenseIfDue() {
         guard isDonationSupporter,
               let license = prefs.value.donationLicense,
