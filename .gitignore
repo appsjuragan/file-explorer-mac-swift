@@ -8,9 +8,11 @@ release/
 *.zip
 .DS_Store
 
-# Signing / notarization secrets — NEVER commit
+# Signing / notarization / dev secrets — NEVER commit
 .env
 .env.signing
+dev-credential.yaml
+dev-keys.json
 *.p8
 *.p12
 *.cer
