@@ -250,7 +250,7 @@ final class DonationService: Sendable {
         if let env = ProcessInfo.processInfo.environment["FE_DONATE_URL"], !env.trimmingCharacters(in: .whitespaces).isEmpty {
             return env.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/$", with: "", options: .regularExpression)
         }
-        return "http://127.0.0.1:33343"
+        return "https://mac-file-explorer.kaga.my.id"
     }
 
     let endpoint: String
