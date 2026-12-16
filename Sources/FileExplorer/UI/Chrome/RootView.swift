@@ -73,6 +73,8 @@ struct RootView: View {
         .sheet(item: $model.passwordRequest) { ArchivePasswordSheet(model: model, request: $0) }
         .sheet(isPresented: $model.isSetupPresented) { FinderReplacementSheet(model: model) }
         .sheet(isPresented: $model.isDonatePresented) { DonateSheet(model: model) }
+        .sheet(isPresented: $model.isOpenWithKeeperPresented) { OpenWithKeeperSheet(model: model) }
+        .sheet(item: $model.permanentOpenWithRequest) { PermanentOpenWithSheet(model: model, request: $0) }
         .focusedSceneObject(model)
         .environment(\.theme, theme)
         .tint(theme.accent)

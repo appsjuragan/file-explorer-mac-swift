@@ -247,6 +247,10 @@ struct Prefs: Codable, Equatable {
     var donateFallbackId = ""
     /// Signed donation supporter entitlement validated via the secured backend key exchange.
     var donationLicense: StoredDonationLicense? = nil
+    /// Whether the OpenWith Keeper background guard watches Launch Services to preserve locked defaults.
+    var openWithKeeperEnabled = false
+    /// File-extension default-app rules managed by OpenWith Keeper.
+    var openWithRules: [AssociationRule] = []
 
     static let previewRange: ClosedRange<Double> = 220...720
     static let sidebarRange: ClosedRange<Double> = 160...520
@@ -290,6 +294,8 @@ struct Prefs: Codable, Equatable {
         takeoverPaused = try c.decodeIfPresent(Bool.self, forKey: .takeoverPaused) ?? d.takeoverPaused
         donateFallbackId = try c.decodeIfPresent(String.self, forKey: .donateFallbackId) ?? d.donateFallbackId
         donationLicense = try c.decodeIfPresent(StoredDonationLicense.self, forKey: .donationLicense) ?? d.donationLicense
+        openWithKeeperEnabled = try c.decodeIfPresent(Bool.self, forKey: .openWithKeeperEnabled) ?? d.openWithKeeperEnabled
+        openWithRules = try c.decodeIfPresent([AssociationRule].self, forKey: .openWithRules) ?? d.openWithRules
     }
 }
 

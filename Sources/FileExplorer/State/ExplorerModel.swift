@@ -111,6 +111,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var passwordRequest: ArchivePasswordRequest?
     @Published var isSetupPresented = false
     @Published var isDonatePresented = false
+    @Published var isOpenWithKeeperPresented = false
+    @Published var permanentOpenWithRequest: OpenWithRequest?
     private var activeArchiveCancellation: ArchiveCancellation?
     @Published private(set) var operation: OpProgress?
     private var activeOperationHandle: ProcessHandle?
@@ -445,6 +447,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         pending.dropFirst().forEach { newTab(path: $0.folder, select: $0.selecting) }
         offerSetupOnFirstRun()
         if WindowRegistry.shared.takePendingSetup() { isSetupPresented = true }
+        if WindowRegistry.shared.takePendingOpenWithKeeper() { isOpenWithKeeperPresented = true }
 
         for path in treeExpandedPaths {
             loadTreeChildren(for: path)
@@ -904,6 +907,26 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func openWith(_ path: String) {
         guard !isInArchive else { flash("Extract the file first to choose an app for it."); return }
         Task { if let error = await SystemActions.openWith(path) { flash(error) } }
+    }
+
+    func openWithApplication(_ path: String, appURL: URL) {
+        guard !isInArchive else { flash("Extract the file first to choose an app for it."); return }
+        Task { if let error = await SystemActions.openWithApplication(path, appURL: appURL) { flash(error) } }
+    }
+
+    func alwaysOpenWithSelection() {
+        guard let first = selection.first else { return }
+        alwaysOpenWith(first)
+    }
+
+    func alwaysOpenWith(_ path: String) {
+        guard !isInArchive else { flash("Extract the file first to choose an app for it."); return }
+        if let request = OpenWithKeeperService.shared.makeRequest(forFileAt: path) {
+            permanentOpenWithRequest = request
+        } else if let error = OpenWithKeeperService.shared.errorMessage {
+            OpenWithKeeperService.shared.errorMessage = nil
+            flash(error)
+        }
     }
 
     func revealInFinder(_ path: String? = nil) {
@@ -2117,6 +2140,7 @@ final class WindowRegistry {
     private weak var active: ExplorerModel?
     private var pending: [OpenTarget] = []
     private var isSetupPending = false
+    private var isOpenWithKeeperPending = false
 
     /// A folder to show, and optionally the item in it to select.
     struct OpenTarget {
@@ -2157,18 +2181,32 @@ final class WindowRegistry {
 
     /// Shows the Replace Finder panel in the active window, opening a window when there is none.
     func showSetup() {
-        guard let target = active ?? boxes.compactMap(\.model).last else {
-            isSetupPending = true
-            openWindow?()
-            return
-        }
-        target.isSetupPresented = true
-        target.window?.makeKeyAndOrderFront(nil)
+        presentInActiveWindow(setPending: { isSetupPending = true }) { $0.isSetupPresented = true }
+    }
+
+    /// Shows the OpenWith Keeper rules panel in the active window, opening a window when there is none.
+    func showOpenWithKeeper() {
+        presentInActiveWindow(setPending: { isOpenWithKeeperPending = true }) { $0.isOpenWithKeeperPresented = true }
     }
 
     func takePendingSetup() -> Bool {
         defer { isSetupPending = false }
         return isSetupPending
+    }
+
+    func takePendingOpenWithKeeper() -> Bool {
+        defer { isOpenWithKeeperPending = false }
+        return isOpenWithKeeperPending
+    }
+
+    private func presentInActiveWindow(setPending: () -> Void, present: (ExplorerModel) -> Void) {
+        guard let target = active ?? boxes.compactMap(\.model).last else {
+            setPending()
+            openWindow?()
+            return
+        }
+        present(target)
+        target.window?.makeKeyAndOrderFront(nil)
     }
 
     /// Triggers Empty Trash in the active window (or opens one if none is open).

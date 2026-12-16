@@ -4,6 +4,7 @@ import SwiftUI
 /// ⌥-arrows and Backspace are handled in the list's `keyDown` so text editing keeps them.
 struct ExplorerCommands: Commands {
     @FocusedObject private var model: ExplorerModel?
+    @ObservedObject private var openWithKeeper = OpenWithKeeperService.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -16,6 +17,7 @@ struct ExplorerCommands: Commands {
             Divider()
             Button("Open") { model?.openSelection() }.keyboardShortcut("o").disabled(!hasSelection)
             Button("Open With…") { model?.openWithSelection() }.disabled(!hasSelection)
+            Button("Always Open With…") { model?.alwaysOpenWithSelection() }.disabled(!hasSingleFileSelection)
             Button("Show in Finder") { model?.revealInFinder() }.disabled(!hasSelection)
             Button("Open in Terminal") { model?.openTerminal() }.keyboardShortcut("t", modifiers: [.command, .option]).disabled(!canModify)
             Button(model?.isInArchive == true ? "Extract…" : "Extract All") { model?.extractSelection() }
@@ -135,6 +137,9 @@ struct ExplorerCommands: Commands {
             Button("Switch Between File Explorer and Finder") { FinderTakeover.shared.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .control, .option])
             Button("Mini Browser") { FinderTakeover.shared.showMiniBrowser() }
+            Divider()
+            Toggle("OpenWith Keeper Service", isOn: keeperEnabledBinding)
+            Button("OpenWith Keeper Rules…") { WindowRegistry.shared.showOpenWithKeeper() }
         }
 
         CommandGroup(replacing: .help) {
@@ -146,6 +151,14 @@ struct ExplorerCommands: Commands {
     }
 
     private var hasSelection: Bool { !(model?.selection.isEmpty ?? true) }
+    private var hasSingleFileSelection: Bool {
+        guard let model, model.selection.count == 1, let first = model.selection.first,
+              let item = model.item(at: first) else { return false }
+        return !item.isDirectory && !model.isInArchive
+    }
+    private var keeperEnabledBinding: Binding<Bool> {
+        Binding(get: { openWithKeeper.isEnabled }, set: { openWithKeeper.setEnabled($0) })
+    }
     private var inFolder: Bool { model.map { !$0.isHome } ?? false }
     /// False on the Home page and inside archives, which are read-only.
     private var canModify: Bool { model?.canModifyContents ?? false }

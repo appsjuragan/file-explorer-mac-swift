@@ -34,8 +34,12 @@ enum SystemActions {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let app = panel.url else { return nil }
+        return await openWithApplication(path, appURL: app)
+    }
+
+    static func openWithApplication(_ path: String, appURL: URL) async -> String? {
         do {
-            try await NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: app,
+            try await NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: appURL,
                                               configuration: NSWorkspace.OpenConfiguration())
             return nil
         } catch {

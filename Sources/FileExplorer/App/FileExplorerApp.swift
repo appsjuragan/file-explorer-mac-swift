@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MemoryRelief.startMonitoring()
         NameIndex.shared.setEnabled(prefs.indexingEnabled, root: NSHomeDirectory())
         FinderTakeover.shared.start()
+        OpenWithKeeperService.shared.start()
         // Started by the login item: stay out of the way until the user asks for a window.
         if prefs.keepRunningInBackground && (isLaunchingAtLogin || FinderReplacement.isLaunchingAtLogin) {
             DispatchQueue.main.async { NSApp.hide(nil) }

@@ -52,6 +52,11 @@ final class TakeoverStatusItem: NSObject, NSMenuDelegate {
         menu.addItem(entry("Open Finder Window", #selector(openFinderWindow)))
         menu.addItem(.separator())
         menu.addItem(entry("Replace Finder…", #selector(showSetup)))
+        let keeperToggle = entry("OpenWith Keeper Service", #selector(toggleOpenWithKeeper))
+        keeperToggle.state = OpenWithKeeperService.shared.isEnabled ? .on : .off
+        menu.addItem(keeperToggle)
+        menu.addItem(entry("OpenWith Keeper Rules…", #selector(showOpenWithKeeper)))
+        menu.addItem(.separator())
         menu.addItem(entry("Quit File Explorer", #selector(quit)))
     }
 
@@ -76,6 +81,15 @@ final class TakeoverStatusItem: NSObject, NSMenuDelegate {
 
     @objc private func showSetup() {
         WindowRegistry.shared.showSetup()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func toggleOpenWithKeeper() {
+        OpenWithKeeperService.shared.toggleEnabled()
+    }
+
+    @objc private func showOpenWithKeeper() {
+        WindowRegistry.shared.showOpenWithKeeper()
         NSApp.activate(ignoringOtherApps: true)
     }
 

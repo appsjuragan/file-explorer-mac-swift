@@ -414,7 +414,11 @@ struct ContextMenuBuilder {
             menu.addItem(ClosureMenuItem("Go to path", symbol: "folder") { model.openOriginalLocation(for: path) })
         }
         if !isSidebar || !isFolder {
-            menu.addItem(ClosureMenuItem("Open with…", symbol: "app.badge", enabled: single && !isFolder) { model.openWith(path) })
+            if single && !isFolder && !model.isInArchive {
+                menu.addItem(openWithSubmenu(for: path))
+            } else {
+                menu.addItem(ClosureMenuItem("Open with…", symbol: "app.badge", enabled: false) {})
+            }
         }
         menu.addItem(.separator())
 
@@ -598,5 +602,24 @@ struct ContextMenuBuilder {
         entries.forEach(sub.addItem)
         parent.submenu = sub
         return parent
+    }
+
+    private func openWithSubmenu(for path: String) -> NSMenuItem {
+        let (defaultBundleID, choices) = OpenWithKeeperService.shared.openWithChoices(forFileAt: path)
+        var entries: [NSMenuItem] = choices.map { app in
+            let title = app.bundleID == defaultBundleID ? "\(app.name) (default)" : app.name
+            let item = ClosureMenuItem(title) { model.openWithApplication(path, appURL: app.url) }
+            item.image = app.icon
+            return item
+        }
+        if !entries.isEmpty {
+            entries.append(.separator())
+        }
+        entries.append(ClosureMenuItem("Other…", symbol: "app.badge") { model.openWith(path) })
+        let hasExt = AssociationRule.normalizedExtension(from: URL(fileURLWithPath: path).pathExtension) != nil
+        entries.append(ClosureMenuItem("Always Open With…", symbol: "checkmark.shield", enabled: hasExt) {
+            model.alwaysOpenWith(path)
+        })
+        return submenu("Open with", symbol: "app.badge", entries)
     }
 }
