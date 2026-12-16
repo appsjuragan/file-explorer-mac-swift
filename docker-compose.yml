@@ -1,0 +1,134 @@
+# Full File Explorer stack:
+#   docker compose up -d --build                 donate-backend (33343) + mac-file-explorer-site (127.0.0.1:3000)
+#   docker compose --profile proxy up -d --build + Caddy TLS reverse proxy for ${SITE_DOMAIN}
+#
+# Copy .env.example to .env before production deployment and set strong secrets.
+name: file-explorer
+
+services:
+  donate-backend:
+    build:
+      context: ./file-explorer-donate
+      dockerfile: Dockerfile
+    image: file-explorer-donate:latest
+    container_name: file-explorer-donate
+    ports:
+      - "${PORT:-33343}:33343"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "33343"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://127.0.0.1:33343}"
+      DATA_FILE: "/app/data/donate-store.json"
+      DONATE_KEY_PEPPER: "${DONATE_KEY_PEPPER:-}"
+      ALLOW_DEMO_CHECKOUT: "${ALLOW_DEMO_CHECKOUT:-1}"
+      DONATE_SIGNING_PRIVATE_KEY: "${DONATE_SIGNING_PRIVATE_KEY:-}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      QRIS_API_KEY: "${QRIS_API_KEY:-}"
+      QRIS_MERCHANT_ID: "${QRIS_MERCHANT_ID:-}"
+      QRIS_BASE_URL: "${QRIS_BASE_URL:-https://qris.interactive.co.id}"
+      QRIS_USE_TIP: "${QRIS_USE_TIP:-no}"
+      QRIS_WEBHOOK_SECRET: "${QRIS_WEBHOOK_SECRET:-}"
+      QRIS_CHECK_COOLDOWN_SEC: "${QRIS_CHECK_COOLDOWN_SEC:-5}"
+    volumes:
+      - donate_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:33343/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  mac-file-explorer-site:
+    build:
+      context: ./mac-file-explorer-site
+      dockerfile: Dockerfile
+    image: mac-file-explorer-site:latest
+    container_name: mac-file-explorer-site
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    environment:
+      APP_ENV: "${SITE_APP_ENV:-development}"
+      PUBLIC_URL: "${PUBLIC_URL:-http://127.0.0.1:3000}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      DEFAULT_LANG: "${DEFAULT_LANG:-id}"
+      CONTACT_RETENTION_DAYS: "${CONTACT_RETENTION_DAYS:-365}"
+      CONTACT_DAILY_CAP: "${CONTACT_DAILY_CAP:-200}"
+      NOTIFY_WEBHOOK_URL: "${NOTIFY_WEBHOOK_URL:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      TRUSTED_PROXY_HOPS: "${TRUSTED_PROXY_HOPS:-0}"
+    volumes:
+      - site_data:/data
+    networks:
+      default:
+        aliases:
+          - web
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.11-alpine
+    profiles: ["proxy"]
+    container_name: mac-file-explorer-caddy
+    restart: unless-stopped
+    depends_on:
+      mac-file-explorer-site:
+        condition: service_healthy
+    environment:
+      SITE_DOMAIN: "${SITE_DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./mac-file-explorer-site/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  donate_data:
+  site_data:
+  caddy_data:
+  caddy_config:

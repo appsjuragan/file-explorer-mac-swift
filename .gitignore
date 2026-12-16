@@ -9,6 +9,7 @@ release/
 .DS_Store
 
 # Signing / notarization secrets — NEVER commit
+.env
 .env.signing
 *.p8
 *.p12
