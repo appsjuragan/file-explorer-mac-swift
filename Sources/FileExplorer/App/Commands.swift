@@ -137,6 +137,7 @@ struct ExplorerCommands: Commands {
             Button("Switch Between File Explorer and Finder") { FinderTakeover.shared.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .control, .option])
             Button("Mini Browser") { FinderTakeover.shared.showMiniBrowser() }
+            Button("Mount Cloud Drive…") { model?.isCloudDrivePresented = true }.disabled(model == nil)
             Divider()
             Toggle("OpenWith Keeper Service", isOn: keeperEnabledBinding)
             Button("OpenWith Keeper Rules…") { WindowRegistry.shared.showOpenWithKeeper() }

@@ -301,10 +301,14 @@ struct FolderSize: Equatable {
 
 // MARK: - Cloud
 
-enum CloudProvider: String, Codable {
+enum CloudProvider: String, Codable, CaseIterable, Identifiable {
     case dropbox, onedrive, googledrive, icloud, box, other
 
-    var supportsWebLink: Bool { self == .dropbox || self == .onedrive }
+    var id: String { rawValue }
+
+    static var mountableProviders: [CloudProvider] { [.googledrive, .onedrive] }
+
+    var supportsWebLink: Bool { self == .dropbox || self == .onedrive || self == .googledrive }
 
     var displayName: String {
         switch self {
@@ -314,6 +318,25 @@ enum CloudProvider: String, Codable {
         case .icloud: return "iCloud Drive"
         case .box: return "Box"
         case .other: return "the web"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .googledrive: return "externaldrive.badge.icloud"
+        case .onedrive: return "icloud"
+        case .icloud: return "icloud.fill"
+        case .dropbox: return "shippingbox"
+        case .box: return "cube.box"
+        case .other: return "cloud"
+        }
+    }
+
+    var idPrefix: String {
+        switch self {
+        case .googledrive: return "gdrive"
+        case .onedrive: return "onedrive"
+        default: return rawValue
         }
     }
 }
@@ -332,6 +355,31 @@ struct CloudInfo: Hashable {
     let relativePath: String
     /// True when the contents are a placeholder that is not downloaded yet.
     let dataless: Bool
+}
+
+/// A user-configured Cloud Drive mount (Google Drive or OneDrive) backed by OAuth2 + REST API.
+struct CloudMount: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var provider: CloudProvider
+    var displayName: String
+    var accountEmail: String
+    var clientID: String
+    var isMounted: Bool
+    var addedAt: Date
+    var lastSyncedAt: Date?
+
+    var rootPath: String { PathUtils.cloudRoot(mountID: id) }
+}
+
+/// Parsed `cloud://<mountID>/<relativePath>` location.
+struct CloudLocation: Hashable, Sendable {
+    let mountID: String
+    let relativePath: String
+
+    var rootPath: String { PathUtils.cloudRoot(mountID: mountID) }
+    var fullPath: String {
+        relativePath.isEmpty ? rootPath : "\(rootPath)/\(relativePath)"
+    }
 }
 
 // MARK: - Tabs & updates

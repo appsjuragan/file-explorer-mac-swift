@@ -77,9 +77,17 @@ struct HomeView: View {
                     HStack {
                         Text("Drives & volumes").font(.system(size: 14, weight: .semibold))
                         Spacer()
+                        Button {
+                            model.isCloudDrivePresented = true
+                        } label: {
+                            Label("Mount Cloud Drive", systemImage: "icloud")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.trailing, 8)
                         drivesOptionMenu(label: model.newTabDrives.title, symbol: nil)
                     }
-                    if drives.isEmpty {
+                    if drives.isEmpty && model.mountedCloudDrives.isEmpty {
                         Text("No mounted drives or volumes.")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
@@ -87,6 +95,9 @@ struct HomeView: View {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], alignment: .leading, spacing: 10) {
                             ForEach(drives, id: \.path) { drive in
                                 DriveTile(model: model, drive: drive)
+                            }
+                            ForEach(model.mountedCloudDrives) { mount in
+                                CloudDriveTile(model: model, mount: mount)
                             }
                         }
                     }
@@ -296,6 +307,57 @@ private struct DriveTile: View {
             Button("Open in Terminal") { model.openTerminal(at: drive.path) }
             Divider()
             Button("Properties") { model.showProperties(drive.path) }
+        }
+    }
+}
+
+private struct CloudDriveTile: View {
+    @Environment(\.theme) private var theme
+    @ObservedObject var model: ExplorerModel
+    let mount: CloudMount
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: mount.provider.symbol)
+                .font(.system(size: 24))
+                .foregroundStyle(theme.accent)
+                .frame(width: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(mount.displayName)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Text(mount.accountEmail.isEmpty ? mount.provider.displayName : mount.accountEmail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button {
+                model.toggleCloudMount(mount)
+            } label: {
+                Image(systemName: "eject")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering ? 1 : 0.45)
+            .help("Unmount \(mount.displayName)")
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: theme.capped(8)).fill(Color.primary.opacity(hovering ? 0.09 : 0.05)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { model.openCloudDrive(mount) }
+        .contextMenu {
+            Button("Open") { model.openCloudDrive(mount) }
+            Button("Open in new tab") { model.openInNewTab(mount.rootPath) }
+            Button("Open on \(mount.provider.displayName)") { model.openCloudOnWeb(mount.rootPath) }
+            Divider()
+            Button("Unmount") { model.toggleCloudMount(mount) }
+            Button("Disconnect…") { model.removeCloudMount(mount) }
         }
     }
 }

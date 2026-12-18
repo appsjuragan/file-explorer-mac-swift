@@ -6,6 +6,7 @@ struct TabStrip: View {
     @ObservedObject var model: ExplorerModel
     let leadingInset: CGFloat
     @Namespace private var tabNamespace
+    @StateObject private var dragController = TabDragController()
 
     private var bottomFlare: CGFloat { TabShape.flare(for: theme.tabRadius) }
 
@@ -14,12 +15,13 @@ struct TabStrip: View {
             ForEach(model.tabs) { tab in
                 TabButton(
                     model: model,
+                    dragController: dragController,
                     tab: tab,
                     isActive: tab.id == model.activeTabID,
                     canClose: model.tabs.count > 1,
                     namespace: tabNamespace
                 )
-                .zIndex(tab.id == model.activeTabID ? 1 : 0)
+                .zIndex(dragController.draggingTabID == tab.id ? 2 : (tab.id == model.activeTabID ? 1 : 0))
                 .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
             }
             IconButton(symbol: "plus", help: "New tab (⌘T)") {
@@ -68,6 +70,7 @@ struct TabStrip: View {
             }
         }
         .background { if theme.titleBarGlass && !theme.chromeGlass { WindowGlass(material: theme.glassMaterial).ignoresSafeArea() } }
+        .onDisappear { dragController.cancel() }
     }
 }
 
@@ -81,6 +84,7 @@ private struct ActiveTabBoundsKey: PreferenceKey {
 private struct TabButton: View {
     @Environment(\.theme) private var theme
     @ObservedObject var model: ExplorerModel
+    @ObservedObject var dragController: TabDragController
     let tab: Tab
     let isActive: Bool
     let canClose: Bool
@@ -88,12 +92,21 @@ private struct TabButton: View {
 
     @State private var hovering = false
 
-    private var title: String { PathUtils.displayName(tab.path, homeDir: model.homeDir) }
+    private var title: String { PathUtils.displayName(tab.path, homeDir: model.homeDir, cloudMounts: model.cloudMounts) }
+    private var symbolName: String { Self.symbolName(for: tab.path, homeDir: model.homeDir) }
     private var bottomFlare: CGFloat { TabShape.flare(for: theme.tabRadius) }
+    private var isBeingDragged: Bool { dragController.draggingTabID == tab.id }
+
+    private static func symbolName(for path: String, homeDir: String) -> String {
+        if path == PathUtils.home { return "house" }
+        if PathUtils.isTrash(path, homeDir: homeDir) { return "trash" }
+        if PathUtils.isCloud(path) { return "icloud" }
+        return "folder"
+    }
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: tab.path == PathUtils.home ? "house" : (PathUtils.isTrash(tab.path, homeDir: model.homeDir) ? "trash" : "folder"))
+            Image(systemName: symbolName)
                 .font(.system(size: 12))
                 .foregroundStyle(isActive ? Color.primary.opacity(0.75) : (theme.titleBarText ?? Color.primary).opacity(0.88))
             Text(title)
@@ -135,16 +148,53 @@ private struct TabButton: View {
             }
         }
         .contentShape(Rectangle())
+        .scaleEffect(isBeingDragged ? (dragController.isOutsideWindow ? 0.90 : 0.95) : 1.0)
+        .opacity(isBeingDragged ? (dragController.isOutsideWindow ? 0.25 : 0.45) : 1.0)
+        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isBeingDragged)
+        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: dragController.isOutsideWindow)
         .animation(.easeOut(duration: 0.12), value: hovering)
         .onHover { hovering = $0 }
         .onTapGesture {
             model.setActiveTab(tab.id)
         }
+        .gesture(
+            DragGesture(minimumDistance: canClose ? 8 : 100_000, coordinateSpace: .global)
+                .onChanged { _ in
+                    guard canClose else { return }
+                    dragController.beginOrUpdate(
+                        tab: tab,
+                        title: title,
+                        symbolName: symbolName,
+                        theme: theme,
+                        screenPoint: NSEvent.mouseLocation,
+                        windowFrame: model.window?.frame
+                    )
+                }
+                .onEnded { _ in
+                    guard canClose, dragController.draggingTabID == tab.id else { return }
+                    let screenPoint = NSEvent.mouseLocation
+                    let outside = ExplorerModel.isPointOutsideWindow(screenPoint, windowFrame: model.window?.frame)
+                    dragController.finishDrag(droppedOutside: outside)
+                    if outside {
+                        model.popOutTab(tab.id, dropScreenPoint: screenPoint)
+                    }
+                }
+        )
+        .onDisappear {
+            if dragController.draggingTabID == tab.id {
+                dragController.cancel()
+            }
+        }
         .contextMenu {
+            Button("Open in new window") {
+                model.popOutTab(tab.id)
+            }.disabled(!canClose)
+            Divider()
             Button("Duplicate tab") {
                 model.setActiveTab(tab.id)
                 model.duplicateActiveTab()
             }
+            Divider()
             Button("Close tab") {
                 model.closeTab(tab.id)
             }.disabled(!canClose)

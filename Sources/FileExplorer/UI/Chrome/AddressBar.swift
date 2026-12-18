@@ -70,11 +70,11 @@ struct AddressBar: View {
     }
 
     private var breadcrumbs: some View {
-        let segments = PathUtils.segments(model.currentPath, homeDir: model.homeDir)
+        let segments = PathUtils.segments(model.currentPath, homeDir: model.homeDir, cloudMounts: model.cloudMounts)
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
-                    Image(systemName: model.isHome ? "house" : (model.isTrash ? "trash" : "folder"))
+                    Image(systemName: model.isHome ? "house" : (model.isTrash ? "trash" : (model.isInCloudDrive ? "icloud" : "folder")))
                         .foregroundStyle(.secondary).padding(.trailing, 6)
                     ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                         if index > 0 { Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary) }
@@ -91,7 +91,7 @@ struct AddressBar: View {
             .onTapGesture { beginEditing() }
             .onAppear { if let last = segments.last { proxy.scrollTo(last.id, anchor: .trailing) } }
             .onChange(of: model.currentPath) { _ in
-                if let last = PathUtils.segments(model.currentPath, homeDir: model.homeDir).last { proxy.scrollTo(last.id, anchor: .trailing) }
+                if let last = PathUtils.segments(model.currentPath, homeDir: model.homeDir, cloudMounts: model.cloudMounts).last { proxy.scrollTo(last.id, anchor: .trailing) }
             }
         }
     }
@@ -107,7 +107,7 @@ struct AddressBar: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search \(PathUtils.displayName(model.currentPath, homeDir: model.homeDir))", text: $query)
+            TextField("Search \(PathUtils.displayName(model.currentPath, homeDir: model.homeDir, cloudMounts: model.cloudMounts))", text: $query)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .onExitCommand { query = "" }

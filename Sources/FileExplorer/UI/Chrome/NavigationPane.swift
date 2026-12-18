@@ -57,7 +57,7 @@ private enum NavEntry {
     var isTreeNode: Bool {
         if case .node(let node) = self {
             switch node.kind {
-            case .folder, .drive, .cloudRoot: return true
+            case .folder, .drive, .cloudRoot, .cloudMount: return true
             case .quickLink, .categoryItem: return false
             }
         }
@@ -71,6 +71,7 @@ private struct NavNode {
         case categoryItem(categoryID: String)
         case drive(DriveItem)
         case cloudRoot(CloudRoot)
+        case cloudMount(CloudMount)
         case folder
     }
 
@@ -94,6 +95,7 @@ private struct NavStructureKey: Equatable {
     let categories: [SidebarCategory]
     let drives: [DriveItem]
     let cloudRoots: [CloudRoot]
+    let cloudMounts: [CloudMount]
     let treeRevision: Int
     let renamingCategoryID: String?
 }
@@ -569,6 +571,7 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
             categories: model.categories,
             drives: model.drives,
             cloudRoots: model.cloudRoots,
+            cloudMounts: model.mountedCloudDrives,
             treeRevision: model.treeRevision,
             renamingCategoryID: model.renamingCategoryID
         )
@@ -680,6 +683,27 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
                     kind: .cloudRoot(root),
                     detail: nil,
                     tooltip: path
+                )
+                result.append(.node(node))
+                if isExpanded {
+                    appendChildren(of: path, depth: 1, children: children, to: &result)
+                }
+            }
+
+            for mount in model.mountedCloudDrives {
+                let path = mount.rootPath
+                let isExpanded = model.isTreeExpanded(path)
+                let children = model.treeChildren[path]
+                let node = NavNode(
+                    id: "cloudmount:" + mount.id,
+                    name: mount.displayName,
+                    path: path,
+                    depth: 0,
+                    expandable: children?.isEmpty != true,
+                    isExpanded: isExpanded,
+                    kind: .cloudMount(mount),
+                    detail: nil,
+                    tooltip: mount.accountEmail.isEmpty ? mount.displayName : "\(mount.displayName) — \(mount.accountEmail)"
                 )
                 result.append(.node(node))
                 if isExpanded {
@@ -869,7 +893,7 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
             return (icons.listSized(icons.folderIcon), nil)
         case .drive(let drive):
             return (icons.listSized(icons.icon(forVolume: drive.path)), nil)
-        case .cloudRoot:
+        case .cloudRoot, .cloudMount:
             return (NavGlyphs.cloudBase, ThemeManager.style.accentColor)
         case .folder:
             let vector = node.isExpanded ? icons.folderOpenIcon : icons.folderIcon
@@ -937,6 +961,16 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
 
             case .cloudRoot, .folder:
                 return builder.sidebarMenu(for: path)
+
+            case .cloudMount(let mount):
+                let menu = NSMenu()
+                menu.addItem(ClosureMenuItem("Open", symbol: "folder") { self.model.navigate(to: path) })
+                menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { self.model.openInNewTab(path) })
+                menu.addItem(ClosureMenuItem("Open on \(mount.provider.displayName)", symbol: "cloud") { self.model.openCloudOnWeb(path) })
+                menu.addItem(.separator())
+                menu.addItem(ClosureMenuItem("Unmount", symbol: "eject") { self.model.toggleCloudMount(mount) })
+                menu.addItem(ClosureMenuItem("Disconnect…", symbol: "trash") { self.model.removeCloudMount(mount) })
+                return menu
             }
         }
     }

@@ -74,6 +74,7 @@ struct RootView: View {
         .sheet(isPresented: $model.isSetupPresented) { FinderReplacementSheet(model: model) }
         .sheet(isPresented: $model.isDonatePresented) { DonateSheet(model: model) }
         .sheet(isPresented: $model.isOpenWithKeeperPresented) { OpenWithKeeperSheet(model: model) }
+        .sheet(isPresented: $model.isCloudDrivePresented) { CloudDriveSheet(model: model) }
         .sheet(item: $model.permanentOpenWithRequest) { PermanentOpenWithSheet(model: model, request: $0) }
         .focusedSceneObject(model)
         .environment(\.theme, theme)
@@ -133,6 +134,9 @@ struct RootView: View {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.styleMask.insert(.fullSizeContentView)
+        if let frame = model.takePendingWindowFrame() {
+            window.setFrame(frame, display: true)
+        }
         TrafficLightAligner.attach(to: window)
         syncWindowAppearance(window)
         fullScreen = window.styleMask.contains(.fullScreen)

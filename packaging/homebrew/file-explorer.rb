@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 cask "file-explorer" do
-  version "1.2.0"
+  version "1.2.1"
   sha256 :no_check # replace with the real checksum of the release zip
 
   url "https://github.com/file-explorer-mac/file-explorer-mac/releases/download/v#{version}/File-Explorer-#{version}-universal.zip",

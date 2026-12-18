@@ -47,6 +47,7 @@ struct CommandBar: View {
             BarSeparator()
             sortMenu
             viewMenu
+            cloudDriveMenu
             Spacer(minLength: 0)
             IconButton(symbol: "sidebar.right", help: "Details pane (⌥⇧P)") { model.togglePreview() }
                 .background(model.previewOpen ? theme.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: theme.controlRadius))
@@ -205,6 +206,50 @@ struct CommandBar: View {
         .tint(.primary)
         .fixedSize()
         .help("View")
+    }
+
+    private var cloudDriveMenu: some View {
+        Menu {
+            Button {
+                model.isCloudDrivePresented = true
+            } label: {
+                Label("Mount Cloud Drive…", systemImage: "plus.circle")
+            }
+            if !model.cloudMounts.isEmpty {
+                Divider()
+                ForEach(model.cloudMounts) { mount in
+                    Button {
+                        model.openCloudDrive(mount)
+                    } label: {
+                        Label(
+                            mount.isMounted ? mount.displayName : "\(mount.displayName) (Unmounted)",
+                            systemImage: mount.provider.symbol
+                        )
+                    }
+                }
+                Divider()
+                Menu("Unmount") {
+                    ForEach(model.mountedCloudDrives) { mount in
+                        Button(mount.displayName) {
+                            model.toggleCloudMount(mount)
+                        }
+                    }
+                }
+                .disabled(model.mountedCloudDrives.isEmpty)
+            }
+            Divider()
+            Button {
+                model.isCloudDrivePresented = true
+            } label: {
+                Label("Manage Cloud Drives…", systemImage: "gearshape")
+            }
+        } label: {
+            Label("Cloud Drive", systemImage: "icloud").font(.system(size: 12))
+        }
+        .menuStyle(.borderlessButton)
+        .tint(.primary)
+        .fixedSize()
+        .help("Mount and manage Google Drive & OneDrive")
     }
 
     private var moreMenu: some View {

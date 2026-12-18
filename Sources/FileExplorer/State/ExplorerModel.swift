@@ -33,6 +33,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private let cloud: CloudService
     private let archives: ArchiveService
     private let donationService: DonationService
+    private let windowRegistry: WindowRegistry
     private let watcher = DirectoryWatcher()
     private let trashWatcher = DirectoryWatcher()
     private var bag = Set<AnyCancellable>()
@@ -65,6 +66,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published private(set) var trashItemCount = 0
     @Published private(set) var drives: [DriveItem] = []
     @Published private(set) var cloudRoots: [CloudRoot] = []
+    @Published private(set) var cloudMounts: [CloudMount] = []
     @Published var renamingCategoryID: String?
 
     // MARK: Folder tree (Navigation pane)
@@ -112,6 +114,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var isSetupPresented = false
     @Published var isDonatePresented = false
     @Published var isOpenWithKeeperPresented = false
+    @Published var isCloudDrivePresented = false
     @Published var permanentOpenWithRequest: OpenWithRequest?
     private var activeArchiveCancellation: ArchiveCancellation?
     @Published private(set) var operation: OpProgress?
@@ -122,10 +125,11 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var isAddressEditing = false
     private var statusTask: Task<Void, Never>?
     private var focusSerial = 0
+    private var pendingWindowFrame: NSRect?
 
     @MainActor
     init(prefs: AppPreferences? = nil, folderViews: FolderViewStore? = nil, fs: FileSystemService = FileSystemService(), cloud: CloudService = CloudService(),
-         archives: ArchiveService = .shared, donationService: DonationService = .shared) {
+         archives: ArchiveService = .shared, donationService: DonationService = .shared, windowRegistry: WindowRegistry? = nil) {
         let prefs = prefs ?? AppPreferences.shared
         let folderViews = folderViews ?? FolderViewStore.shared
         self.prefs = prefs
@@ -134,6 +138,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         self.cloud = cloud
         self.archives = archives
         self.donationService = donationService
+        self.windowRegistry = windowRegistry ?? .shared
         self.homeDir = fs.homeDirectory
 
         var initialTabs: [Tab] = [Tab(path: PathUtils.home)]
@@ -389,6 +394,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     /// The visible item at `path`, if any.
     func item(at path: String) -> FileItem? { indexByPath[path].map { visibleItems[$0] } }
     var isInArchive: Bool { archiveLocation != nil }
+    var isInCloudDrive: Bool { PathUtils.isCloud(currentPath) }
+    var mountedCloudDrives: [CloudMount] { cloudMounts.filter(\.isMounted) }
     var canPaste: Bool { !isHome && !isInArchive && !isTrash && (clipboard != nil || osClipboardHasFiles) }
     /// Commands that change the current folder (new, rename, delete, cut) need a real one.
     var canModifyContents: Bool { !isHome && !isInArchive && !isTrash }
@@ -401,7 +408,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func start() {
         guard !started else { return }
         started = true
-        WindowRegistry.shared.register(self)
+        windowRegistry.register(self)
         refreshClipboardStatus()
         loadLocations()
         refreshTrashStatus()
@@ -439,15 +446,27 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 if self.currentPath == "/Volumes" { self.reloadCurrentDirectorySilently() }
             }.store(in: &bag)
 
-        var startPath = currentPath
-        if let env = ProcessInfo.processInfo.environment["FE_START_DIR"], fs.isDirectory(env) { startPath = env }
-        let pending = WindowRegistry.shared.takePending()
-        if let first = pending.first { startPath = first.folder }
-        navigate(to: startPath, replace: true, select: pending.first?.selecting)
-        pending.dropFirst().forEach { newTab(path: $0.folder, select: $0.selecting) }
+        if let detached = windowRegistry.takePendingDetachedTab() {
+            let tab = detached.tab
+            tabs = [tab]
+            activeTabID = tab.id
+            pendingWindowFrame = detached.targetFrame
+            if let frame = pendingWindowFrame, let window {
+                window.setFrame(frame, display: true)
+                pendingWindowFrame = nil
+            }
+            show(tab.path)
+        } else {
+            var startPath = currentPath
+            if let env = ProcessInfo.processInfo.environment["FE_START_DIR"], fs.isDirectory(env) { startPath = env }
+            let pending = windowRegistry.takePending()
+            if let first = pending.first { startPath = first.folder }
+            navigate(to: startPath, replace: true, select: pending.first?.selecting)
+            pending.dropFirst().forEach { newTab(path: $0.folder, select: $0.selecting) }
+        }
         offerSetupOnFirstRun()
-        if WindowRegistry.shared.takePendingSetup() { isSetupPresented = true }
-        if WindowRegistry.shared.takePendingOpenWithKeeper() { isOpenWithKeeperPresented = true }
+        if windowRegistry.takePendingSetup() { isSetupPresented = true }
+        if windowRegistry.takePendingOpenWithKeeper() { isOpenWithKeeperPresented = true }
 
         for path in treeExpandedPaths {
             loadTreeChildren(for: path)
@@ -475,6 +494,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
             self.drives = drives
             self.cloudRoots = roots
         }
+        refreshCloudMounts()
     }
 
     // MARK: - Background helper
@@ -488,7 +508,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
     // MARK: - Loading
 
     func refresh() {
-        if isSearchResults { runSearch() } else { load(currentPath) }
+        if isSearchResults { runSearch() }
+        else if let cloudLoc = PathUtils.cloudLocation(for: currentPath) { loadCloud(cloudLoc, forceRefresh: true) }
+        else { load(currentPath) }
         reloadTreeBranch(for: currentPath)
         reloadTreeBranch(for: PathUtils.parent(currentPath))
     }
@@ -531,6 +553,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
         }
         if let location = archives.location(for: path) {
             loadArchive(location, password: nil)
+            return
+        }
+        if let cloudLoc = PathUtils.cloudLocation(for: path) {
+            loadCloud(cloudLoc, forceRefresh: false)
             return
         }
         isLoading = true
@@ -695,8 +721,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
         isAddressEditing = false
         cancelSearch(reload: false)
         load(path)
-        if path == PathUtils.home || archiveLocation != nil {
-            watcher.stop()                       // an archive's contents don't change underneath us
+        if path == PathUtils.home || archiveLocation != nil || PathUtils.isCloud(path) {
+            watcher.stop()                       // an archive or cloud drive doesn't use local FSEvents
         } else {
             watcher.watch(path: path)
         }
@@ -715,7 +741,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     var canGoBack: Bool { activeTab.index > 0 }
     var canGoForward: Bool { activeTab.index < activeTab.history.count - 1 }
-    var canGoUp: Bool { !isHome && currentPath != "/" }
+    var canGoUp: Bool { !isHome && currentPath != "/" && !PathUtils.isCloudRoot(currentPath) }
 
     func goBack() {
         guard canGoBack else { return }
@@ -739,7 +765,15 @@ final class ExplorerModel: ObservableObject, Identifiable {
     /// Address-bar submit: expands "~", rejects missing folders with a message.
     func navigateTyped(_ text: String) {
         let path = PathUtils.resolveTyped(text, homeDir: homeDir, currentPath: currentPath)
-        if fs.isDirectory(path) { navigate(to: path) }
+        if let cloudLoc = PathUtils.cloudLocation(for: path) {
+            if let mount = cloudMounts.first(where: { $0.id == cloudLoc.mountID }) {
+                if mount.isMounted { navigate(to: path) }
+                else { flash("“\(mount.displayName)” is unmounted. Mount it from Cloud Drive first.") }
+            } else {
+                flash("Can't find cloud drive \"\(cloudLoc.mountID)\".")
+            }
+        }
+        else if fs.isDirectory(path) { navigate(to: path) }
         else if archives.location(for: path) != nil { navigate(to: path) }      // an archive, or a folder inside one
         else if fs.exists(path) { navigate(to: PathUtils.parent(path)); selection = [path] }
         else { flash("Can't find \"\(PathUtils.basename(path))\". Check the spelling and try again.") }
@@ -797,6 +831,71 @@ final class ExplorerModel: ObservableObject, Identifiable {
         scheduleSessionSave()
     }
 
+    func takePendingWindowFrame() -> NSRect? {
+        defer { pendingWindowFrame = nil }
+        return pendingWindowFrame
+    }
+
+    /// Removes `id` from this window (when multiple tabs exist) and opens it in a new window.
+    @discardableResult
+    func popOutTab(_ id: UUID, dropScreenPoint: NSPoint? = nil) -> Bool {
+        guard tabs.count > 1, let idx = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        let detached = tabs.remove(at: idx)
+        if activeTabID == id {
+            let next = tabs[min(idx, tabs.count - 1)]
+            activeTabID = next.id
+            show(next.path)
+        }
+        scheduleSessionSave()
+        let screenVisibleFrame: NSRect?
+        if let dropScreenPoint {
+            screenVisibleFrame = (NSScreen.screens.first { $0.frame.contains(dropScreenPoint) } ?? NSScreen.main)?.visibleFrame
+        } else if let sourceFrame = window?.frame {
+            screenVisibleFrame = (NSScreen.screens.first { $0.frame.intersects(sourceFrame) } ?? NSScreen.main)?.visibleFrame
+        } else {
+            screenVisibleFrame = nil
+        }
+        let targetFrame = Self.detachedWindowFrame(
+            from: window?.frame,
+            dropScreenPoint: dropScreenPoint,
+            visibleFrame: screenVisibleFrame
+        )
+        windowRegistry.openDetachedTab(detached, targetFrame: targetFrame)
+        return true
+    }
+
+    nonisolated static func isPointOutsideWindow(_ screenPoint: NSPoint, windowFrame: NSRect?) -> Bool {
+        guard let windowFrame else { return false }
+        return !windowFrame.contains(screenPoint)
+    }
+
+    nonisolated static func detachedWindowFrame(
+        from sourceFrame: NSRect?,
+        dropScreenPoint: NSPoint?,
+        visibleFrame: NSRect? = nil
+    ) -> NSRect? {
+        let size = sourceFrame?.size ?? NSSize(width: 1180, height: 760)
+        if let dropScreenPoint {
+            let rawOrigin = NSPoint(
+                x: dropScreenPoint.x - min(160, size.width * 0.25),
+                y: dropScreenPoint.y + 19 - size.height
+            )
+            return clampWindowFrame(NSRect(origin: rawOrigin, size: size), to: visibleFrame)
+        }
+        guard let sourceFrame else { return nil }
+        let cascadedOrigin = NSPoint(x: sourceFrame.origin.x + 28, y: sourceFrame.origin.y - 28)
+        return clampWindowFrame(NSRect(origin: cascadedOrigin, size: size), to: visibleFrame)
+    }
+
+    private nonisolated static func clampWindowFrame(_ frame: NSRect, to visibleFrame: NSRect?) -> NSRect {
+        guard let visibleFrame else { return frame }
+        let width = min(frame.width, visibleFrame.width)
+        let height = min(frame.height, visibleFrame.height)
+        let x = min(max(frame.origin.x, visibleFrame.minX), visibleFrame.maxX - width)
+        let y = min(max(frame.origin.y, visibleFrame.minY), visibleFrame.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
     // MARK: - Selection
 
     func setSelection(_ paths: Set<String>) { if paths != selection { selection = paths } }
@@ -841,6 +940,11 @@ final class ExplorerModel: ObservableObject, Identifiable {
     // MARK: - Opening
 
     func openItem(_ item: FileItem) {
+        if PathUtils.isCloud(item.path) {
+            if item.opensAsFolder { navigate(to: item.path) }
+            else if let loc = PathUtils.cloudLocation(for: item.path) { openCloudEntry(loc) }
+            return
+        }
         if isInArchive {
             // Folders open in place; a file is unpacked to a private temporary copy first.
             if item.opensAsFolder { navigate(to: item.path) } else { openArchiveEntry(item.path, password: nil) }
@@ -1020,12 +1124,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func copy(paths: [String]) {
         guard !paths.isEmpty else { return }
         clipboard = FileClipboard(paths: paths, mode: .copy)
-        if isInArchive && paths.allSatisfy({ archives.location(for: $0) != nil }) {
-            // These items exist only inside the archive, so other apps can't paste them;
-            // pasting into a folder of this app extracts them.
+        if (isInArchive && paths.allSatisfy({ archives.location(for: $0) != nil })) || paths.allSatisfy({ PathUtils.isCloud($0) }) {
+            // These items exist only inside an archive or cloud drive, so other apps can't paste them;
+            // pasting into a folder of this app extracts or downloads them.
             SystemActions.clearPasteboard()
             osClipboardHasFiles = false
-            flash("Copied. Paste into a folder to extract.")
+            flash(PathUtils.isCloud(paths[0]) ? "Copied. Paste into a local folder to download." : "Copied. Paste into a folder to extract.")
             return
         }
         osClipboardHasFiles = true
@@ -1064,6 +1168,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
         guard !paths.isEmpty else { return }
         let isOwn = clipboard.map { Set($0.paths) == Set(paths) } ?? false
         let isCut = isOwn && clipboard?.mode == .cut
+        if paths.allSatisfy({ PathUtils.isCloud($0) }) || PathUtils.isCloud(target) {
+            performCloudTransfer(paths, to: target)
+            return
+        }
         performTransfer(paths, to: target, op: isCut ? .move : .copy, clearCut: isCut)
     }
 
@@ -1255,6 +1363,21 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     private func performRename(_ target: String, to newName: String) {
+        if let cloudLoc = PathUtils.cloudLocation(for: target) {
+            let parent = PathUtils.parent(target)
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let newPath = try await CloudMountService.shared.rename(location: cloudLoc, newName: newName)
+                    if self.selection.contains(target) { self.selection = [newPath] }
+                    self.reloadTreeBranch(for: parent)
+                    self.refresh()
+                } catch {
+                    self.flash(error.localizedDescription)
+                }
+            }
+            return
+        }
         let fs = fs
         let parent = PathUtils.parent(target)
         Task { [weak self] in
@@ -1278,6 +1401,23 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private func create(_ name: String, _ make: @escaping @Sendable (FileSystemService, String, String) throws -> FileItem) {
         guard !isHome else { flash("Can't create items on the Home page"); return }
         guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
+        if let cloudLoc = PathUtils.cloudLocation(for: currentPath) {
+            guard name == "New folder" else {
+                flash("Only folders can be created directly in a Cloud Drive.")
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let item = try await CloudMountService.shared.createFolder(in: cloudLoc, name: name)
+                    self.pendingRenamePath = item.path
+                    self.refresh()
+                } catch {
+                    self.flash(error.localizedDescription)
+                }
+            }
+            return
+        }
         let fs = fs, dir = currentPath
         Task { [weak self] in
             guard let result = await self?.background({ try make(fs, dir, name) }) else { return }
@@ -1297,6 +1437,26 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func delete(paths: [String]) {
         guard !paths.isEmpty else { return }
+        if paths.allSatisfy({ PathUtils.isCloud($0) }) {
+            let subject = paths.count == 1 ? "“\(PathUtils.basename(paths[0]))”" : "\(paths.count) items"
+            guard SystemActions.confirm(
+                title: "Delete \(subject) from Cloud Drive?",
+                message: "Items will be moved to your cloud trash or deleted.",
+                actionTitle: "Delete"
+            ) else { return }
+            let locs = paths.compactMap(PathUtils.cloudLocation(for:))
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await CloudMountService.shared.delete(locations: locs)
+                    self.selection.subtract(paths)
+                    self.refresh()
+                } catch {
+                    self.flash(error.localizedDescription)
+                }
+            }
+            return
+        }
         guard !isInArchive || paths.allSatisfy({ archives.location(for: $0) == nil }) else {
             flash(Self.readOnlyArchiveMessage)
             return
@@ -1957,6 +2117,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     /// Child folders for the navigation tree (respects showHidden, no app bundles).
     func childFolders(of path: String) async -> [FileItem] {
+        if let cloudLoc = PathUtils.cloudLocation(for: path) {
+            let items = (try? await CloudMountService.shared.list(location: cloudLoc, showHidden: showHidden)) ?? []
+            return items
+                .filter { $0.opensAsFolder }
+                .sorted { ItemOrdering.compareNames($0, $1) < 0 }
+        }
         let fs = fs
         let showHidden = showHidden
         return await Task.detached(priority: .utility) {
@@ -1966,9 +2132,165 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     // MARK: - Cloud
 
-    func cloudInfo(for path: String) -> CloudInfo? { cloud.info(for: path, roots: cloudRoots) }
+    private func loadCloud(_ location: CloudLocation, forceRefresh: Bool) {
+        isLoading = true
+        loadError = nil
+        let settings = settings
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let items = try await CloudMountService.shared.list(
+                    location: location,
+                    showHidden: settings.showHidden,
+                    forceRefresh: forceRefresh
+                )
+                guard !Task.isCancelled else { return }
+                let loaded = Loaded.make(items, settings)
+                self.apply(loaded)
+                self.refreshCloudMounts()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.fail(FileOpError(wrapping: error))
+            }
+        }
+    }
+
+    private func openCloudEntry(_ location: CloudLocation) {
+        operation = OpProgress(op: .download, done: 0, total: 1, name: PathUtils.basename(location.fullPath))
+        let sink = progressSink()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let localURL = try await CloudMountService.shared.downloadToCache(location: location, progress: sink)
+                self.operation = nil
+                if let error = SystemActions.open(localURL.path) { self.flash(error) }
+            } catch {
+                self.operation = nil
+                self.flash(error.localizedDescription)
+            }
+        }
+    }
+
+    private func performCloudTransfer(_ sources: [String], to destination: String) {
+        let sink = progressSink()
+        if let destCloud = PathUtils.cloudLocation(for: destination) {
+            let localSources = sources.filter { !PathUtils.isCloud($0) }
+            guard !localSources.isEmpty else {
+                flash("Copying directly between cloud drives is not supported yet.")
+                return
+            }
+            operation = OpProgress(op: .copy, done: 0, total: localSources.count, name: "")
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let count = try await CloudMountService.shared.uploadFromLocal(localPaths: localSources, destination: destCloud, progress: sink)
+                    self.operation = nil
+                    self.flash("Uploaded \(count) item\(count == 1 ? "" : "s")")
+                    if self.currentPath == destination { self.refresh() }
+                } catch {
+                    self.operation = nil
+                    self.flash(error.localizedDescription)
+                }
+            }
+        } else {
+            let cloudSources = sources.compactMap(PathUtils.cloudLocation(for:))
+            guard !cloudSources.isEmpty else { return }
+            operation = OpProgress(op: .download, done: 0, total: cloudSources.count, name: "")
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let count = try await CloudMountService.shared.downloadToLocal(locations: cloudSources, destinationDir: destination, progress: sink)
+                    self.operation = nil
+                    self.flash("Downloaded \(count) item\(count == 1 ? "" : "s")")
+                    if self.currentPath == destination { self.refresh() }
+                } catch {
+                    self.operation = nil
+                    self.flash(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func refreshCloudMounts() {
+        Task { [weak self] in
+            let mounts = await CloudMountService.shared.allMounts()
+            guard let self else { return }
+            self.cloudMounts = mounts
+        }
+    }
+
+    func connectCloudDrive(provider: CloudProvider, clientID: String, clientSecret: String?, customName: String?) async throws -> CloudMount {
+        let mount = try await CloudMountService.shared.connect(
+            provider: provider,
+            clientID: clientID,
+            clientSecret: clientSecret,
+            customName: customName
+        )
+        refreshCloudMounts()
+        return mount
+    }
+
+    func openCloudDrive(_ mount: CloudMount) {
+        Task { [weak self] in
+            if !mount.isMounted {
+                await CloudMountService.shared.setMounted(mount.id, mounted: true)
+            }
+            guard let self else { return }
+            self.refreshCloudMounts()
+            self.navigate(to: mount.rootPath)
+        }
+    }
+
+    func toggleCloudMount(_ mount: CloudMount) {
+        let nextMounted = !mount.isMounted
+        Task { [weak self] in
+            await CloudMountService.shared.setMounted(mount.id, mounted: nextMounted)
+            guard let self else { return }
+            self.refreshCloudMounts()
+            if !nextMounted, PathUtils.isInside(self.currentPath, root: mount.rootPath) {
+                self.goHome()
+            }
+            self.flash(nextMounted ? "Mounted \(mount.displayName)" : "Unmounted \(mount.displayName)")
+        }
+    }
+
+    func removeCloudMount(_ mount: CloudMount) {
+        Task { [weak self] in
+            await CloudMountService.shared.removeMount(mount.id)
+            guard let self else { return }
+            self.refreshCloudMounts()
+            if PathUtils.isInside(self.currentPath, root: mount.rootPath) {
+                self.goHome()
+            }
+            self.flash("Disconnected \(mount.displayName)")
+        }
+    }
+
+    func cloudInfo(for path: String) -> CloudInfo? {
+        if let loc = PathUtils.cloudLocation(for: path),
+           let mount = cloudMounts.first(where: { $0.id == loc.mountID }) {
+            return CloudInfo(
+                provider: mount.provider,
+                label: mount.displayName,
+                root: mount.rootPath,
+                relativePath: loc.relativePath,
+                dataless: false
+            )
+        }
+        return cloud.info(for: path, roots: cloudRoots)
+    }
 
     func openCloudOnWeb(_ path: String) {
+        if let loc = PathUtils.cloudLocation(for: path) {
+            Task { [weak self] in
+                if let url = await CloudMountService.shared.webURL(for: loc) {
+                    SystemActions.openWeb(url)
+                } else {
+                    self?.flash("Web link is not available for this cloud item.")
+                }
+            }
+            return
+        }
         let isDir = fs.isDirectory(path)
         if let url = cloud.webURL(for: path, roots: cloudRoots, isDirectory: isDir) { SystemActions.openWeb(url) }
         else { flash("Not inside a Dropbox or OneDrive folder") }
@@ -2019,7 +2341,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func activateDonationKey(_ rawKey: String) async throws -> DonationActivationResult {
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.1"
         let result = try await donationService.activate(key: rawKey, deviceId: donationDeviceId, appVersion: appVersion)
         if result.valid, let license = result.license {
             prefs.value.donationLicense = license
@@ -2064,7 +2386,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
               Int(Date().timeIntervalSince1970) >= license.entitlement.recheckAt else { return }
         let service = donationService
         let deviceId = donationDeviceId
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.1"
         Task { [weak self] in
             guard let result = try? await service.activate(key: license.key, deviceId: deviceId, appVersion: appVersion),
                   let self else { return }
@@ -2155,6 +2477,7 @@ final class WindowRegistry {
     private var boxes: [Box] = []
     private weak var active: ExplorerModel?
     private var pending: [OpenTarget] = []
+    private var pendingDetachedTabs: [DetachedTabRequest] = []
     private var isSetupPending = false
     private var isOpenWithKeeperPending = false
 
@@ -2162,6 +2485,12 @@ final class WindowRegistry {
     struct OpenTarget {
         let folder: String
         let selecting: String?
+    }
+
+    /// A tab detached from an existing window to open in a new window.
+    struct DetachedTabRequest {
+        let tab: Tab
+        let targetFrame: NSRect?
     }
 
     /// Opens a new window; set by the first window that appears. Needed when the app stays
@@ -2183,6 +2512,16 @@ final class WindowRegistry {
     func takePending() -> [OpenTarget] {
         defer { pending = [] }
         return pending
+    }
+
+    func openDetachedTab(_ tab: Tab, targetFrame: NSRect? = nil) {
+        pendingDetachedTabs.append(DetachedTabRequest(tab: tab, targetFrame: targetFrame))
+        openWindow?()
+    }
+
+    func takePendingDetachedTab() -> DetachedTabRequest? {
+        guard !pendingDetachedTabs.isEmpty else { return nil }
+        return pendingDetachedTabs.removeFirst()
     }
 
     /// Folders on show in the windows' active tabs, the active window first. Archives and
