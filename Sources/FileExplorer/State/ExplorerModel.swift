@@ -110,6 +110,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published var pendingCompression: PendingCompression?
     @Published var pendingTransfer: PendingTransfer?
     @Published var propertiesTarget: PropertiesTarget?
+    @Published var hexViewerTarget: HexViewerTarget?
     @Published var passwordRequest: ArchivePasswordRequest?
     @Published var isSetupPresented = false
     @Published var isDonatePresented = false
@@ -2404,6 +2405,11 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func showProperties(_ path: String? = nil) {
         propertiesTarget = PropertiesTarget(id: path ?? selection.first ?? (isHome ? homeDir : currentPath))
+    }
+
+    func showHexViewer(_ path: String? = nil) {
+        guard let target = path ?? selection.first else { return }
+        hexViewerTarget = HexViewerTarget(id: target)
     }
 
     func requestFocus(_ target: FocusTarget) {

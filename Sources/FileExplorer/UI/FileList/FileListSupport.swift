@@ -416,6 +416,7 @@ struct ContextMenuBuilder {
         if !isSidebar || !isFolder {
             if single && !isFolder && !model.isInArchive {
                 menu.addItem(openWithSubmenu(for: path))
+                menu.addItem(ClosureMenuItem("View Hex", symbol: "number") { model.showHexViewer(path) })
             } else {
                 menu.addItem(ClosureMenuItem("Open with…", symbol: "app.badge", enabled: false) {})
             }
