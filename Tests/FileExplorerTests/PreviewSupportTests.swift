@@ -25,6 +25,7 @@ final class PreviewSupportTests: XCTestCase {
         XCTAssertEqual(PreviewSupport.viewerKind(for: makeItem(name: "manual.pdf", ext: "pdf", kind: .pdf)), .pdf)
         XCTAssertEqual(PreviewSupport.viewerKind(for: makeItem(name: "clip.mp4", ext: "mp4", kind: .video)), .video)
         XCTAssertEqual(PreviewSupport.viewerKind(for: makeItem(name: "song.m4a", ext: "m4a", kind: .audio)), .audio)
+        XCTAssertEqual(FileKinds.classify(isDirectory: false, ext: "caf", name: "voice.caf"), .audio)
         XCTAssertEqual(PreviewSupport.viewerKind(for: makeItem(name: "notes.rtf", ext: "rtf", kind: .document)), .richText)
         XCTAssertEqual(PreviewSupport.viewerKind(for: makeItem(name: "table.csv", ext: "csv", kind: .spreadsheet)), .text)
         XCTAssertEqual(PreviewSupport.viewerKind(for: makeItem(name: "Info.plist", ext: "plist", kind: .file)), .text)

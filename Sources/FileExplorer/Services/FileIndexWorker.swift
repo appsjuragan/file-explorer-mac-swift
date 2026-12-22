@@ -189,8 +189,17 @@ final class FileIndexWorker: @unchecked Sendable {
         synchronized {
             guard let indexedAt = completeSubtrees[root],
                   ProcessInfo.processInfo.systemUptime - indexedAt < Limits.subtreeTrustWindow else { return nil }
-            // Cheap prefix filter under the lock; the costly name matching happens after.
-            return entriesByPath.values.filter { $0.path != root && PathUtils.isInside($0.path, root: root) }
+            // Only this subtree is visited; the costly name matching happens after the lock.
+            var found: [FileItem] = []
+            var pending = [root]
+            while let folder = pending.popLast() {
+                for path in childrenByDirectory[folder] ?? [] {
+                    guard let entry = entriesByPath[path] else { continue }
+                    found.append(entry)
+                    if entry.isDirectory { pending.append(path) }
+                }
+            }
+            return found
         }
     }
 

@@ -332,11 +332,12 @@ private extension HelpTopic {
             title: "Views, Sorting & Grouping",
             subtitle: "Display modes, columns, grouping, and hidden items",
             symbol: "square.grid.2x2",
-            keywords: "details list icons sort group hidden preview",
+            keywords: "details list icons gallery media photos sort group hidden preview",
             sections: [
                 HelpSection("Display Options", [
                     .bullets([
                         "View menu: Switch between Details, List, Small, Tiles, Medium, Large, and Extra large icons.",
+                        "Gallery: Shows only the folder's pictures, videos, and audio files (with cover art) as large thumbnails. Other items are hidden, not removed; choose another view to see them.",
                         "Sort menu: Sort by Name, Date modified, Type, or Size (Ascending or Descending). In Details view, click any column header.",
                         "Group by: Group items under headings by Type, Date modified, or Size.",
                         "Hidden items: Toggle with ⇧⌘. or View › Hidden Items.",
@@ -365,8 +366,9 @@ private extension HelpTopic {
                     .bullets([
                         "Stored in memory only—never written to disk.",
                         "Excludes hidden items, ~/Library, app/package internals, and build folders.",
-                        "Refreshes automatically when you search rather than scanning continuously in the background.",
-                        "Queries on external drives, with hidden items shown, or with accented characters fall back to regular disk search."
+                        "Updates when you search, reading again only the folders macOS reports as changed.",
+                        "Type several words in any order, or filter by type with .pdf or ext:pdf.",
+                        "Queries on external drives, with hidden items shown, with size filters, or with accented characters fall back to regular disk search."
                     ])
                 ])
             ]

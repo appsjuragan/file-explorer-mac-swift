@@ -126,6 +126,19 @@ final class ConfigStoreTests: XCTestCase {
                        FolderViewConfig(viewMode: .tiles, sortKey: .size, sortDirection: .descending, groupBy: .none))
     }
 
+    /// The gallery lists fewer items than the other views, so entering or leaving it must lay the folder out again.
+    @MainActor
+    func testEnteringOrLeavingTheGalleryChangesWhatIsListed() {
+        let folderViews = FolderViewStore(directory: tempDir, baseName: "gallery-views")
+        var relayouts: [Bool] = []
+        let subscription = folderViews.didChange.sink { relayouts.append($0.orderingChanged) }
+        for mode in [ViewMode.gallery, .large, .tiles] {
+            folderViews.update(path: "/tmp/photos", fallback: FolderViewConfig()) { $0.viewMode = mode }
+        }
+        subscription.cancel()
+        XCTAssertEqual(relayouts, [true, true, false])
+    }
+
     @MainActor
     func testManyFolderViewsSaveAndLookupAreFast() throws {
         let folderViews = FolderViewStore(directory: tempDir, baseName: "perf-views")

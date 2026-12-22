@@ -82,7 +82,7 @@ struct SidebarCategory: Codable, Hashable, Identifiable {
 // MARK: - View settings
 
 enum ViewMode: String, Codable, CaseIterable, Identifiable {
-    case extraLarge = "extra-large", large, medium, small, list, details, tiles
+    case extraLarge = "extra-large", large, medium, small, list, details, tiles, gallery
     var id: String { rawValue }
 
     var title: String {
@@ -94,6 +94,7 @@ enum ViewMode: String, Codable, CaseIterable, Identifiable {
         case .list: return "List"
         case .details: return "Details"
         case .tiles: return "Tiles"
+        case .gallery: return "Gallery"
         }
     }
 
@@ -106,6 +107,7 @@ enum ViewMode: String, Codable, CaseIterable, Identifiable {
         case .list: return "list.bullet"
         case .details: return "list.bullet.rectangle"
         case .tiles: return "rectangle.grid.1x2"
+        case .gallery: return "photo.on.rectangle"
         }
     }
 }

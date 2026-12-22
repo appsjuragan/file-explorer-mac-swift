@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: - SwiftUI bridge
 
-/// Every non-Details view mode: Extra large / Large / Medium / Small icons, List, Tiles.
+/// Every non-Details view mode: Extra large / Large / Medium / Small icons, List, Tiles, Gallery.
 /// One recycled `NSCollectionView` whose cell layout is driven by `GridStyle`.
 struct IconGridView: NSViewRepresentable {
     @ObservedObject var model: ExplorerModel
@@ -35,6 +35,7 @@ struct GridStyle: Equatable {
         case .tiles: return GridStyle(layout: .tile, cell: NSSize(width: 264, height: 56), icon: 40, columnGap: 6, rowGap: 6, inset: 10)
         case .medium: return GridStyle(layout: .vertical, cell: NSSize(width: 100, height: 116), icon: 48, columnGap: 4, rowGap: 4, inset: 12)
         case .large: return GridStyle(layout: .vertical, cell: NSSize(width: 124, height: 142), icon: 72, columnGap: 4, rowGap: 4, inset: 12)
+        case .gallery: return GridStyle(layout: .vertical, cell: NSSize(width: 196, height: 224), icon: 168, columnGap: 8, rowGap: 8, inset: 12)
         case .extraLarge, .details: return GridStyle(layout: .vertical, cell: NSSize(width: 152, height: 172), icon: 104, columnGap: 4, rowGap: 4, inset: 12)
         }
     }
@@ -142,6 +143,8 @@ final class GridCell: NSCollectionViewItem {
 
     func configure(item: FileItem, style: GridStyle, scale: CGFloat) {
         _ = view                                            // make sure loadView ran
+        // A visible cell refreshed in place keeps its picture until the new one is ready.
+        let keepsImage = currentItem?.path == item.path && self.style == style && iconView.image != nil
         self.style = style
         path = item.path
         currentItem = item
@@ -172,7 +175,8 @@ final class GridCell: NSCollectionViewItem {
         }
 
         MainActor.assumeIsolated {
-            iconView.image = IconProvider.shared.icon(for: item)
+            IconProvider.shared.cancel(thumbnailRequest)
+            if !keepsImage { iconView.image = IconProvider.shared.icon(for: item) }
             thumbnailRequest = IconProvider.shared.thumbnail(for: item, points: style.icon, scale: scale) { [weak self] image in
                 guard let self, self.path == item.path else { return }
                 self.iconView.image = image
@@ -260,6 +264,7 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
     private var indexForPath: [String: IndexPath] = [:]
     private var lastVersion = -1
     private var lastTheme: AppThemeID?
+    private var lastIconRevision = -1
     private var lastSelectionRevision = -1
     private var style: GridStyle?
     private var grouped: Bool?
@@ -329,10 +334,24 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         if layoutChanged { applyLayout(newStyle, grouped: newGrouped) }
 
         var reloaded = false
-        if model.listVersion != lastVersion || model.theme != lastTheme || layoutChanged {
+        let iconRevision = IconProvider.shared.themeRevision
+        let looksChanged = model.theme != lastTheme || iconRevision != lastIconRevision || layoutChanged
+        if !looksChanged, model.listVersion != lastVersion,
+           let changed = ItemOrdering.changesInPlace(from: sections, to: model.sections) {
+            // A file that is still being written changes every second. Redrawing only its cell
+            // keeps the other cells' thumbnails, which a full reload would start over.
+            lastVersion = model.listVersion
+            sections = model.sections
+            for item in changed where item.path != editingPath {
+                guard let indexPath = indexForPath[item.path],
+                      let cell = collection.item(at: indexPath) as? GridCell else { continue }
+                show(item, in: cell)
+            }
+        } else if looksChanged || model.listVersion != lastVersion {
             reloaded = true
             lastVersion = model.listVersion
             lastTheme = model.theme
+            lastIconRevision = iconRevision
             sections = model.sections
             indexForPath.removeAll(keepingCapacity: true)
             for (s, section) in sections.enumerated() {
@@ -389,11 +408,15 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         guard let cell = collectionView.makeItem(withIdentifier: GridCell.id, for: indexPath) as? GridCell else {
             return NSCollectionViewItem()
         }
-        let scale = collectionView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        cell.configure(item: item, style: currentStyle, scale: scale)
-        cell.onOpen = { [weak self] in self?.model.openItem(item) }
+        show(item, in: cell)
         cell.isSelected = model.selection.contains(item.path)
         return cell
+    }
+
+    private func show(_ item: FileItem, in cell: GridCell) {
+        let scale = collection.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        cell.configure(item: item, style: currentStyle, scale: scale)
+        cell.onOpen = { [weak self] in self?.model.openItem(item) }
     }
 
     func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind,

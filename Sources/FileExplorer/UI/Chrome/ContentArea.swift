@@ -12,7 +12,11 @@ struct ContentArea: View {
                 ErrorState(model: model, error: error)
             } else {
                 list
-                if model.items.isEmpty && !model.isLoading { EmptyState(searching: model.isSearchResults) }
+                if model.items.isEmpty && !model.isLoading {
+                    EmptyState(searching: model.isSearchResults)
+                } else if model.isGallery && model.visibleItems.isEmpty && !model.isLoading {
+                    EmptyGalleryState(model: model)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -37,6 +41,19 @@ private struct EmptyState: View {
                 .font(.system(size: 13)).foregroundStyle(.secondary)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// The folder has items, just none the gallery shows.
+private struct EmptyGalleryState: View {
+    @ObservedObject var model: ExplorerModel
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: ViewMode.gallery.symbol).font(.system(size: 32)).foregroundStyle(.tertiary)
+            Text("No pictures, videos or audio files here.").font(.system(size: 13)).foregroundStyle(.secondary)
+            Button("Show all items") { model.setViewMode(.details) }
+        }
     }
 }
 

@@ -1,3 +1,48 @@
+# Gallery, big files, search index and loading (22 December 2026)
+
+Checked on Linux, not on a Mac. Every file passes a Swift syntax parse. The list logic, query
+parser and name index were compiled and their tests run there. Everything that uses AppKit,
+SwiftUI, Quick Look or FSEvents has not been compiled: run `swift build && swift test` first.
+
+## Gallery and big files
+
+- **Gallery** is a `ViewMode` drawn by the existing icon grid. `ItemOrdering.Settings.mediaOnly`
+  filters the list, so sorting, grouping, search results and archives work as in other views.
+- Items a view stops showing also leave the selection (`setLayout`). Before, hiding hidden items
+  kept them selected, so Delete could act on files that were not on screen.
+- Files of 32 MB and more show Quick Look's rough thumbnail first, then the real one. Files Quick
+  Look cannot draw are remembered instead of being opened again on every scroll.
+- When a file only changes in place (a download being written), the grid redraws that cell. It
+  used to reload everything, which restarted every thumbnail still being made.
+- The details pane waits 80 ms before opening a file, so arrowing past large files skips them, and
+  it no longer reads undecodable images over 25 MB into memory.
+- The thumbnail cache counts real bitmap sizes toward its 48 MB limit.
+
+## Search index
+
+| Before | Now |
+|---|---|
+| Any search more than 60 s after the last one crawled the whole home folder again. | FSEvents reports changed folders and only those are read again. A full crawl runs at most once an hour, or when macOS says it lost track. |
+| Hits were capped before they were filtered by folder, so a search in a subfolder could miss files when the word was common elsewhere. | A folder's items are one range of the index, and only that range is scanned. |
+| `report 2024` matched only that exact text; `.pdf` and `ext:pdf` did not work. | Same query rules as the disk search. Size filters still go to the disk. |
+| Hits were checked on disk one at a time. | Checked in parallel. |
+
+The disk-search index (`FileIndexWorker`) visits only the searched subtree instead of filtering
+every entry it holds while the lock is taken.
+
+## Loading and sorting
+
+- Folders of 4,000 items and more are sorted on all cores.
+- A silent refresh that finds nothing changed stops there: no sort, no index update, no redraw.
+- Recording a listing in the index moved off the main thread.
+
+## Measured (Linux, 2 cores, 183,300 files in 3,300 folders)
+
+Full crawl 97-116 ms; update after 3 changed folders 46-53 ms (the disk cache was warm, so a real
+crawl costs more). Sorting 60,000 names: 2.5-3.4 s on one core, 1.8-1.9 s on two. The scan itself is
+about twice as slow per name as before (7-10 ms against 3-5 ms on one core) because it matches
+several words.
+
 # Theme engine and UI performance pass (December 2026)
 
 Not compiled here (no macOS/Swift toolchain in this environment). Every changed file passes a

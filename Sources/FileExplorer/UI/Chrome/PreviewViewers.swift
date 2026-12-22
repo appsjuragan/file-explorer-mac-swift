@@ -66,7 +66,8 @@ enum PreviewPayload {
 
 @MainActor
 enum PreviewLoader {
-    nonisolated private static let maxAnimatedImageBytes: Int64 = 25 * 1024 * 1024
+    /// Larger files are only shown downsampled, or as a Quick Look thumbnail.
+    nonisolated private static let maxInMemoryImageBytes: Int64 = 25 * 1024 * 1024
     nonisolated private static let maxRasterPixels: CGFloat = 1200
     nonisolated private static let maxRichTextBytes = 2 * 1024 * 1024
 
@@ -79,7 +80,8 @@ enum PreviewLoader {
         let result: (backing: LoadedImageBacking, isAnimated: Bool, width: Int?, height: Int?)? = await Task.detached(priority: .utility) {
             let url = URL(fileURLWithPath: path)
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+                guard fileSize <= maxInMemoryImageBytes,
+                      let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
                 return (.rawData(data), false, nil, nil)
             }
 
@@ -94,7 +96,7 @@ enum PreviewLoader {
             }
 
             let frameCount = CGImageSourceGetCount(source)
-            if frameCount > 1 && fileSize <= maxAnimatedImageBytes,
+            if frameCount > 1 && fileSize <= maxInMemoryImageBytes,
                let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
                 return (.rawData(data), true, width, height)
             }
@@ -109,7 +111,8 @@ enum PreviewLoader {
                 return (.cgImage(cgImage), false, width ?? cgImage.width, height ?? cgImage.height)
             }
 
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            guard fileSize <= maxInMemoryImageBytes,
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
             return (.rawData(data), false, width, height)
         }.value
 

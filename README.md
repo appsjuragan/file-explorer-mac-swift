@@ -11,7 +11,8 @@ File Explorer — written in **Swift / SwiftUI / AppKit** with no web runtime an
 - **Windows 11 chrome**: command bar (New, Cut, Copy, Paste, Rename, Share, Delete, Sort, View, Details pane, See more),
   address bar with breadcrumbs and typed paths (⌘L), search-as-you-type (⌘F), navigation pane (Quick access,
   your own categories, This PC with drives and cloud storage), details pane, status bar.
-- **Views**: Extra large / Large / Medium / Small icons, List, Details, Tiles; sorting and grouping.
+- **Views**: Extra large / Large / Medium / Small icons, List, Details, Tiles, and a Gallery that
+  shows only a folder's pictures, videos and audio files; sorting and grouping.
 - **Themes** (View › Themes): Default, Windows XP, Windows 7 Aero, Windows 10, Windows 11 and Ubuntu GNOME,
   each in light and dark (Appearance: System / Light / Dark). A theme switches to its matching icon set;
   View › Icons overrides it. The Windows XP (Classic) icons are original artwork in that style.

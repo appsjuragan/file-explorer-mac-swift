@@ -1,230 +1,390 @@
+import CoreServices
 import Darwin
 import Foundation
 
 /// In-memory index of file and folder names under the home folder, for instant search.
 ///
 /// Built for Apple silicon's two kinds of cores and unified memory:
-/// - All names live in one contiguous byte buffer plus two flat arrays (about 30 MB per
+/// - All names live in one contiguous byte buffer plus three flat arrays (about 35 MB per
 ///   million items), so a search is a linear pass over memory the prefetcher handles well,
 ///   split across the performance cores. No per-item objects, no pointer chasing.
 /// - Crawling uses plain `readdir` (names and types only, no per-file `stat`) on a
 ///   utility-priority queue, which macOS schedules on the efficiency cores.
-/// - The index does no background work of its own: it is rebuilt when a search finds it has
-///   aged, never on a timer, and not at all in Low Power Mode or when the Mac is hot.
+/// - The disk is crawled in full once. After that macOS reports which folders changed
+///   (FSEvents), and the next search reads only those again. Between searches the index only
+///   notes changed folder names, and it does not update in Low Power Mode or when the Mac is hot.
 ///
 /// Hidden items, `~/Library`, packages (apps, photo libraries) and build folders are left
 /// out. Names are kept in memory only and never written to disk.
 final class NameIndex: @unchecked Sendable {
     static let shared = NameIndex()
 
-    /// One finished crawl. Immutable, so searches read it without locking.
-    private struct Snapshot {
-        let root: String
-        /// Every name, each followed by a zero byte.
-        let names: [UInt8]
-        /// Where each item's name starts in `names`.
-        let nameStarts: [UInt32]
-        /// Index of the folder holding each item; -1 for items directly in `root`.
-        let parents: [Int32]
-        /// `ProcessInfo.systemUptime` when the crawl finished.
-        let builtAt: TimeInterval
-    }
-
-    private static let maxItems = 2_000_000
-    private static let maxNameBytes = 96 << 20
-    /// A search older than this triggers a rebuild.
-    private static let maxAge: TimeInterval = 60
+    /// Searches closer together than this share one update.
+    private static let minRefreshInterval: TimeInterval = 5
+    /// Safety net for changes FSEvents never reported (e.g. another volume mounted in the home folder).
+    private static let maxCrawlAge: TimeInterval = 60 * 60
+    /// More changed folders than this are cheaper to handle with a full crawl.
+    private static let maxChangedFolders = 5_000
+    private static let eventLatency: TimeInterval = 2
     private static let maxSearchWorkers = 8
     private static let maxQueryBytes = 255
-    /// Folders that are listed but not entered.
-    private static let packageSuffixes = [".app", ".framework", ".bundle", ".plugin", ".photoslibrary",
-                                          ".musiclibrary", ".tvlibrary", ".xcarchive", ".lproj"]
-    private static let skippedFolderNames: Set<String> = ["node_modules", "DerivedData", "__pycache__"]
-    private static let skippedAtRoot: Set<String> = ["Library"]
 
-    private let lock = NSLock()
     private let buildQueue = DispatchQueue(label: "fe.name-index", qos: .utility)
-    private var snapshot: Snapshot?
+    private let eventQueue = DispatchQueue(label: "fe.name-index.events", qos: .utility)
+
+    // Guarded by `lock`.
+    private let lock = NSLock()
+    private var snapshot: NameSnapshot?
+    /// Bumped with every new snapshot.
+    private var revision = 0
     private var root: String?
     /// Bumped whenever the index is switched off or released, so a running crawl stops.
     private var generation = 0
+    /// `ProcessInfo.systemUptime` of the last full crawl and of the last update.
+    private var crawledAt: TimeInterval = 0
+    private var checkedAt: TimeInterval = 0
+    private var events: FileEventStream?
+    /// Folders, relative to `root`, whose listing changed since the last update.
+    private var changedFolders: Set<String> = []
+    private var needsFullCrawl = false
 
     private init() {}
 
     // MARK: - Switching on and off
 
     func setEnabled(_ enabled: Bool, root newRoot: String) {
-        lock.lock()
-        let wasEnabled = root != nil
-        if enabled {
-            root = newRoot
-        } else {
-            root = nil
-            snapshot = nil
-            generation += 1
+        let wasEnabled = synchronized { () -> Bool in
+            defer { root = enabled ? newRoot : nil }
+            return root != nil
         }
-        lock.unlock()
+        if !enabled { releaseMemory() }
         if enabled && !wasEnabled {
-            buildQueue.async { [self] in _ = rebuild(onlyIfStale: true) }
+            buildQueue.async { [self] in refresh() }
         }
     }
 
     /// Frees the index (memory pressure). It stays enabled and is rebuilt by the next search.
     func releaseMemory() {
-        lock.lock()
-        snapshot = nil
-        generation += 1
-        lock.unlock()
+        // Stopping the stream can wait for its handler, which takes the lock: let go of it after unlocking.
+        let stopped = synchronized { () -> FileEventStream? in
+            defer { events = nil }
+            snapshot = nil
+            changedFolders = []
+            generation += 1
+            return events
+        }
+        withExtendedLifetime(stopped) {}
     }
 
     // MARK: - Searching
 
-    /// Paths of items whose name contains `query` (ASCII case-insensitive), inside `folder`.
-    /// `nil` when the index cannot answer: switched off, not built yet, `folder` outside the
-    /// indexed tree, or a query with non-ASCII characters (those need Unicode-aware matching,
-    /// which the regular disk search does).
+    /// Paths of items inside `folder` that match `query` the way the disk search does: every
+    /// word must appear in the name, and `.pdf`, `*.pdf` or `ext:pdf` filter by extension.
+    /// `nil` when the index cannot answer: switched off, not built yet, `folder` not indexed,
+    /// a size filter, or non-ASCII characters (those need Unicode-aware matching).
     func search(_ query: String, under folder: String, limit: Int = 500) -> [String]? {
-        lock.lock()
-        let current = snapshot
-        lock.unlock()
-        guard let current, limit > 0 else { return nil }
+        guard let current = synchronized({ snapshot }), limit > 0 else { return nil }
+        let parsed = SearchQuery(query)
+        guard !parsed.isEmpty, parsed.minSize == nil, parsed.maxSize == nil,
+              query.utf8.count <= Self.maxQueryBytes,
+              query.utf8.allSatisfy({ $0 < 0x80 && $0 != 0 }) else { return nil }
+        guard let relative = Self.relativePath(folder, to: [current.root]),
+              let folderItem = current.folder(at: relative) else { return nil }
 
-        let isRoot = folder == current.root
-        guard isRoot || folder.hasPrefix(current.root + "/") else { return nil }
-        // Inside a folder the index left out (hidden, a package, a build folder) it knows nothing.
-        guard isRoot || Self.isCovered(folder, root: current.root) else { return nil }
-
-        let needle = Array(query.utf8)
-        guard !needle.isEmpty, needle.count <= Self.maxQueryBytes,
-              needle.allSatisfy({ $0 < 0x80 && $0 != 0 }) else { return nil }
-        let folded = needle.map(Self.fold)
-
-        let matches = Self.matchingItems(in: current, needle: folded, limitPerWorker: limit * 4)
-        let prefix = folder + "/"
-        var paths: [String] = []
-        for item in matches {
-            let path = Self.path(of: item, in: current)
-            if isRoot || path.hasPrefix(prefix) {
-                paths.append(path)
-                if paths.count >= limit { break }
-            }
+        let pattern = NamePattern(words: parsed.nameNeedles, fileExtension: parsed.requiredExtension)
+        let range = current.subtree(of: folderItem)
+        guard !range.isEmpty else { return [] }
+        let workers = min(ProcessInfo.processInfo.activeProcessorCount, Self.maxSearchWorkers, range.count)
+        let share = (range.count + workers - 1) / workers
+        let matches = concurrentMap(workers) { worker in
+            let first = min(range.lowerBound + worker * share, range.upperBound)
+            return current.matches(for: pattern, in: first..<min(first + share, range.upperBound), limit: limit)
         }
-        return paths
+        let hits = matches.joined().prefix(limit)
+        // An index that ran out of room can't rule anything out; the disk search can.
+        if hits.isEmpty && current.isFull { return nil }
+        return hits.map(current.path(of:))
     }
 
-    /// Rebuilds the index when it is missing or has aged, and returns once that is done.
-    /// True when a newer index is available afterwards; false when nothing changed (fresh,
-    /// switched off, or the Mac should not be loaded right now).
+    // MARK: - Updating
+
+    /// Brings the index up to date when it is missing or was not checked for a few seconds,
+    /// and returns once that is done. True when a newer index is available afterwards.
     func rebuildIfStale() async -> Bool {
         guard isStale, Self.systemAllowsBackgroundWork else { return false }
-        let before = builtAt
+        let before = synchronized { revision }
         return await withCheckedContinuation { continuation in
             buildQueue.async { [self] in
-                // A crawl already queued ahead of this one may have done the work.
-                _ = rebuild(onlyIfStale: true)
-                let after = builtAt
-                continuation.resume(returning: after != nil && after != before)
+                refresh()
+                // An update already queued ahead of this one may have done the work.
+                continuation.resume(returning: synchronized { revision } != before)
             }
         }
-    }
-
-    private var builtAt: TimeInterval? {
-        lock.lock()
-        defer { lock.unlock() }
-        return snapshot?.builtAt
     }
 
     private var isStale: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard root != nil else { return false }
-        guard let snapshot else { return true }
-        return ProcessInfo.processInfo.systemUptime - snapshot.builtAt > Self.maxAge
+        synchronized {
+            root != nil && (snapshot == nil || ProcessInfo.processInfo.systemUptime - checkedAt > Self.minRefreshInterval)
+        }
     }
 
-    /// Automatic rebuilds wait while the Mac is saving energy or running hot.
+    /// Automatic updates wait while the Mac is saving energy or running hot.
     private static var systemAllowsBackgroundWork: Bool {
         let info = ProcessInfo.processInfo
         if info.isLowPowerModeEnabled { return false }
         return info.thermalState == .nominal || info.thermalState == .fair
     }
 
-    // MARK: - Building
+    /// Runs on `buildQueue` (one update at a time).
+    private func refresh() {
+        guard let (target, startedAt) = synchronized({ root.map { ($0, generation) } }) else { return }
+        let stream = watchForChanges(in: target, startedAt: startedAt)
+        stream?.flush()
 
-    /// Runs on `buildQueue` (one crawl at a time). Returns true when a new index was stored.
-    private func rebuild(onlyIfStale: Bool) -> Bool {
-        if onlyIfStale && !isStale { return false }
-        lock.lock()
-        let target = root
-        let startedAt = generation
-        lock.unlock()
-        guard let target else { return false }
-
-        let built = Self.crawl(root: target) { [self] in
-            lock.lock()
-            defer { lock.unlock() }
-            return generation != startedAt
+        let now = ProcessInfo.processInfo.systemUptime
+        let (previous, changed) = synchronized { () -> (NameSnapshot?, Set<String>) in
+            let mustCrawl = needsFullCrawl || stream == nil || now - crawledAt > Self.maxCrawlAge
+            defer { changedFolders = []; needsFullCrawl = false }
+            return (mustCrawl ? nil : snapshot, changedFolders)
         }
-        guard let built else { return false }
+        if previous != nil && changed.isEmpty {
+            synchronized { checkedAt = now }
+            return
+        }
 
+        let built = NameSnapshot.crawl(root: target, reusing: previous, changedFolders: changed) { [self] in
+            synchronized { generation != startedAt }
+        }
+        guard let built else { return }
+        synchronized {
+            guard generation == startedAt, root == target else { return }
+            snapshot = built
+            revision += 1
+            checkedAt = ProcessInfo.processInfo.systemUptime
+            if previous == nil { crawledAt = checkedAt }
+        }
+    }
+
+    /// The stream is started before the first crawl, so changes made during it are not missed.
+    private func watchForChanges(in root: String, startedAt: Int) -> FileEventStream? {
+        if let running = synchronized({ events }) { return running }
+        // FSEvents reports resolved paths ("/private/var/…", "/System/Volumes/Data/…").
+        let resolved = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+        let spellings = [root, resolved, "/private" + root, "/System/Volumes/Data" + resolved]
+        let stream = FileEventStream(path: root, latency: Self.eventLatency, flags: 0, queue: eventQueue,
+                                     excluding: NameSnapshot.skippedAtRoot.map { root + "/" + $0 }) { [weak self] paths, flags in
+            self?.noteChanges(paths, flags: flags, rootSpellings: spellings)
+        }
+        return synchronized {
+            guard generation == startedAt else { return nil }
+            events = stream
+            return stream
+        }
+    }
+
+    private func noteChanges(_ paths: [String], flags: [FSEventStreamEventFlags], rootSpellings: [String]) {
+        let lostTrack = flags.contains { $0 & (FileEventStream.rescanFlags | FileEventStream.rootChangedFlag) != 0 }
+        let folders = paths.compactMap { Self.relativePath($0, to: rootSpellings) }.filter(NameSnapshot.covers)
+        synchronized {
+            changedFolders.formUnion(folders)
+            if lostTrack || changedFolders.count > Self.maxChangedFolders {
+                needsFullCrawl = true
+                changedFolders = []
+            }
+        }
+    }
+
+    /// `path` below the first of `roots` that holds it, without slashes at the ends ("" for the root itself).
+    private static func relativePath(_ path: String, to roots: [String]) -> String? {
+        for root in roots where PathUtils.isInside(path, root: root) {
+            return path.dropFirst(root.count).split(separator: "/").joined(separator: "/")
+        }
+        return nil
+    }
+
+    private func synchronized<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        guard generation == startedAt, root == target else { return false }
-        snapshot = built
+        return body()
+    }
+}
+
+// MARK: - Pattern
+
+/// What a name must contain, as lower-case ASCII bytes.
+struct NamePattern {
+    let words: [[UInt8]]
+    /// ".pdf" for the extension "pdf"; empty when any extension will do.
+    let suffix: [UInt8]
+
+    init(words: [String], fileExtension: String?) {
+        self.words = words.map { $0.utf8.map(Self.fold) }
+        suffix = fileExtension.map { "." + $0 }.map { $0.utf8.map(Self.fold) } ?? []
+    }
+
+    /// ASCII upper case to lower case; every other byte unchanged.
+    static func fold(_ byte: UInt8) -> UInt8 {
+        byte &- 65 < 26 ? byte | 0x20 : byte
+    }
+
+    /// Whether the name at `start..<end` of `names` fits. Runs once per indexed item.
+    func matches(_ names: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> Bool {
+        if !suffix.isEmpty {
+            guard end - start >= suffix.count, Self.contains(suffix, in: names, from: end - suffix.count, to: end) else { return false }
+        }
+        for word in words where !Self.contains(word, in: names, from: start, to: end) { return false }
         return true
     }
 
-    /// Depth-first walk with `readdir`. Stops quietly at the size limits: a partial index
-    /// still answers, and the regular search covers what it missed.
-    private static func crawl(root: String, isCancelled: () -> Bool) -> Snapshot? {
-        var names: [UInt8] = []
-        var nameStarts: [UInt32] = []
-        var parents: [Int32] = []
-        names.reserveCapacity(4 << 20)
-        nameStarts.reserveCapacity(1 << 17)
-        parents.reserveCapacity(1 << 17)
+    private static func contains(_ word: [UInt8], in names: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> Bool {
+        word.withUnsafeBufferPointer { word in
+            guard let firstByte = word.first else { return true }
+            let lastStart = end - word.count
+            var position = start
+            while position <= lastStart {
+                if fold(names[position]) == firstByte {
+                    var offset = 1
+                    while offset < word.count && fold(names[position + offset]) == word[offset] { offset += 1 }
+                    if offset == word.count { return true }
+                }
+                position += 1
+            }
+            return false
+        }
+    }
+}
 
-        var pending: [(path: String, item: Int32)] = [(root, -1)]
-        var isFull = false
-        while !isFull, let folder = pending.popLast() {
+// MARK: - Snapshot
+
+/// One finished crawl. Not changed afterwards, so searches read it without locking.
+///
+/// A folder's items are stored next to each other, and so is everything below it: the walk
+/// finishes one folder's whole subtree before it starts the next. Searching a folder is
+/// therefore a scan of one range.
+struct NameSnapshot {
+    /// The root folder's place in `parents`: it is not an item itself.
+    static let rootItem: Int32 = -1
+    private static let noItem: Int32 = -2
+    private static let maxItems = 2_000_000
+    private static let maxNameBytes = 96 << 20
+    /// Folders that are listed but not entered.
+    private static let packageSuffixes = [".app", ".framework", ".bundle", ".plugin", ".photoslibrary",
+                                          ".musiclibrary", ".tvlibrary", ".xcarchive", ".lproj"]
+    private static let skippedFolderNames: Set<String> = ["node_modules", "DerivedData", "__pycache__"]
+    static let skippedAtRoot: Set<String> = ["Library"]
+
+    let root: String
+    /// Every name, each followed by a zero byte.
+    private var names: [UInt8] = []
+    /// Where each item's name starts in `names`.
+    private var nameStarts: [UInt32] = []
+    /// The folder holding each item.
+    private var parents: [Int32] = []
+    /// A folder's first item; `noItem` for files and empty folders.
+    private var firstChildren: [Int32] = []
+    private var firstRootChild = noItem
+    /// The same folder in two crawls: a different one can turn up under an old name.
+    private struct FolderKey: Hashable {
+        let name: String
+        let id: UInt64
+    }
+
+    /// File numbers of the folders that were entered.
+    private var folderIDs: [Int32: UInt64] = [:]
+
+    private init(root: String) { self.root = root }
+
+    var count: Int { nameStarts.count }
+    var isFull: Bool { count >= Self.maxItems || names.count >= Self.maxNameBytes }
+
+    // MARK: Building
+
+    /// Depth-first walk with `readdir`. Folders of `previous` that are not in `changedFolders`
+    /// are copied from it instead of being read again. Stops quietly at the size limits.
+    /// `nil` when cancelled.
+    static func crawl(root: String, reusing previous: NameSnapshot? = nil, changedFolders: Set<String> = [],
+                      isCancelled: () -> Bool = { false }) -> NameSnapshot? {
+        var built = NameSnapshot(root: root)
+        built.reserveCapacity(items: previous.map { $0.count + 1_024 } ?? 1 << 17, bytes: previous?.names.count ?? 4 << 20)
+        // Changed folders the previous crawl did not hold are new; their parent changed as well.
+        let changed = Set(changedFolders.compactMap { previous?.folder(at: $0) })
+
+        /// Folders still to list, with the same folder's place in `previous`.
+        var pending: [(item: Int32, old: Int32?)] = [(rootItem, previous == nil ? nil : rootItem)]
+        while let (folder, old) = pending.popLast(), !built.isFull {
             if isCancelled() { return nil }
-            guard let stream = opendir(folder.path) else { continue }
-            defer { closedir(stream) }
+            if let previous, let old, !changed.contains(old) {
+                built.copyItems(of: old, in: previous, into: folder) { pending.append(($0, $1)) }
+            } else {
+                // shortcut: a folder renamed away and back with changes made in between keeps its old
+                // listing until the next full crawl, compare folder dates if that is ever noticed.
+                let known = old.flatMap { previous?.subfolders(of: $0) } ?? [:]
+                built.readItems(into: folder) { pending.append(($0, known[$1])) }
+            }
+        }
+        return built
+    }
 
-            while let entry = readdir(stream) {
-                let type = Int32(entry.pointee.d_type)
-                // Links are neither listed nor followed, so the walk cannot loop.
-                guard type == DT_REG || type == DT_DIR else { continue }
-                let length = Int(entry.pointee.d_namlen)
-                guard length > 0 else { continue }
+    private mutating func reserveCapacity(items: Int, bytes: Int) {
+        names.reserveCapacity(bytes)
+        nameStarts.reserveCapacity(items)
+        parents.reserveCapacity(items)
+        firstChildren.reserveCapacity(items)
+    }
 
-                var folderName: String?
-                let isListed = withUnsafePointer(to: &entry.pointee.d_name) { tuple -> Bool in
-                    tuple.withMemoryRebound(to: UInt8.self, capacity: length) { name -> Bool in
-                        // Hidden items, and the "." and ".." entries.
-                        guard name[0] != 0x2E else { return false }
-                        let bytes = UnsafeBufferPointer(start: name, count: length)
-                        nameStarts.append(UInt32(names.count))
-                        names.append(contentsOf: bytes)
-                        names.append(0)
-                        if type == DT_DIR { folderName = String(decoding: bytes, as: UTF8.self) }
-                        return true
+    /// `found` gets each folder to enter, and what identifies it.
+    private mutating func readItems(into folder: Int32, found: (Int32, FolderKey) -> Void) {
+        guard let stream = opendir(folder == Self.rootItem ? root : path(of: Int(folder))) else { return }
+        defer { closedir(stream) }
+        while !isFull, let entry = readdir(stream) {
+            let type = Int32(entry.pointee.d_type)
+            // Links are neither listed nor followed, so the walk cannot loop.
+            guard type == DT_REG || type == DT_DIR else { continue }
+            let length = Int(entry.pointee.d_namlen)
+            guard length > 0 else { continue }
+            withUnsafePointer(to: &entry.pointee.d_name) { tuple in
+                tuple.withMemoryRebound(to: UInt8.self, capacity: length) { start in
+                    let name = UnsafeBufferPointer(start: start, count: length)
+                    // Hidden items, and the "." and ".." entries.
+                    guard name[0] != 0x2E else { return }
+                    let item = append(name, in: folder)
+                    guard type == DT_DIR else { return }
+                    let folderName = String(decoding: name, as: UTF8.self)
+                    if Self.shouldEnter(folderName, isAtRoot: folder == Self.rootItem) {
+                        let id = UInt64(entry.pointee.d_ino)
+                        folderIDs[item] = id
+                        found(item, FolderKey(name: folderName, id: id))
                     }
-                }
-                guard isListed else { continue }
-                parents.append(folder.item)
-
-                if let folderName, shouldEnter(folderName, isAtRoot: folder.item == -1) {
-                    pending.append((folder.path + "/" + folderName, Int32(nameStarts.count - 1)))
-                }
-                if nameStarts.count >= maxItems || names.count >= maxNameBytes {
-                    isFull = true
-                    break
                 }
             }
         }
-        return Snapshot(root: root, names: names, nameStarts: nameStarts, parents: parents,
-                        builtAt: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// `found` gets each folder to enter: its place here, and in `previous`.
+    private mutating func copyItems(of old: Int32, in previous: NameSnapshot, into folder: Int32,
+                                    found: (Int32, Int32) -> Void) {
+        for child in previous.children(of: old) {
+            let item = append(previous.names[previous.nameRange(of: child)], in: folder)
+            if let id = previous.folderIDs[Int32(child)] {
+                folderIDs[item] = id
+                found(item, Int32(child))
+            }
+        }
+    }
+
+    private mutating func append<Name: Collection>(_ name: Name, in folder: Int32) -> Int32 where Name.Element == UInt8 {
+        let item = Int32(count)
+        nameStarts.append(UInt32(names.count))
+        names.append(contentsOf: name)
+        names.append(0)
+        parents.append(folder)
+        firstChildren.append(Self.noItem)
+        if folder == Self.rootItem {
+            if firstRootChild == Self.noItem { firstRootChild = item }
+        } else if firstChildren[Int(folder)] == Self.noItem {
+            firstChildren[Int(folder)] = item
+        }
+        return item
     }
 
     private static func shouldEnter(_ name: String, isAtRoot: Bool) -> Bool {
@@ -233,91 +393,93 @@ final class NameIndex: @unchecked Sendable {
         return !packageSuffixes.contains { name.hasSuffix($0) }
     }
 
-    /// True when every folder between `root` and `folder` is one the crawl enters.
-    private static func isCovered(_ folder: String, root: String) -> Bool {
-        let relative = folder.dropFirst(root.count + 1)
-        var isAtRoot = true
-        for component in relative.split(separator: "/") {
-            let name = String(component)
-            if name.hasPrefix(".") || !shouldEnter(name, isAtRoot: isAtRoot) { return false }
-            isAtRoot = false
+    /// True when the crawl enters every folder on the way to `relativePath`, and that folder itself.
+    static func covers(_ relativePath: String) -> Bool {
+        relativePath.split(separator: "/").enumerated().allSatisfy { depth, name in
+            !name.hasPrefix(".") && shouldEnter(String(name), isAtRoot: depth == 0)
         }
-        return true
     }
 
-    // MARK: - Scanning
+    // MARK: Reading
 
-    /// ASCII upper case to lower case; every other byte unchanged.
-    private static func fold(_ byte: UInt8) -> UInt8 {
-        byte &- 65 < 26 ? byte | 0x20 : byte
+    private func nameRange(of item: Int) -> Range<Int> {
+        // The name ends one byte before the next one starts (its zero byte).
+        Int(nameStarts[item])..<(item + 1 < count ? Int(nameStarts[item + 1]) : names.count) - 1
     }
 
-    /// Item indexes whose name contains `needle`, in index order. The items are split into
-    /// equal ranges, one per core.
-    private static func matchingItems(in snapshot: Snapshot, needle: [UInt8], limitPerWorker: Int) -> [Int] {
-        let itemCount = snapshot.nameStarts.count
-        guard itemCount > 0 else { return [] }
-        let workers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, maxSearchWorkers, itemCount))
-        let share = (itemCount + workers - 1) / workers
-        var found = [[Int]](repeating: [], count: workers)
+    private func name(of item: Int) -> String { String(decoding: names[nameRange(of: item)], as: UTF8.self) }
 
-        found.withUnsafeMutableBufferPointer { buffer in
-            // Each worker writes only its own slot.
-            let results = buffer
-            snapshot.names.withUnsafeBufferPointer { names in
-                snapshot.nameStarts.withUnsafeBufferPointer { starts in
-                    needle.withUnsafeBufferPointer { pattern in
-                        DispatchQueue.concurrentPerform(iterations: workers) { worker in
-                            let first = worker * share
-                            let end = min(itemCount, first + share)
-                            var hits: [Int] = []
-                            var item = first
-                            while item < end {
-                                let nameStart = Int(starts[item])
-                                // The name ends one byte before the next one starts (its zero byte).
-                                let nameEnd = (item + 1 < itemCount ? Int(starts[item + 1]) : names.count) - 1
-                                if contains(names, from: nameStart, to: nameEnd, pattern) {
-                                    hits.append(item)
-                                    if hits.count >= limitPerWorker { break }
-                                }
-                                item += 1
-                            }
-                            results[worker] = hits
-                        }
-                    }
+    func path(of item: Int) -> String {
+        var components: [String] = []
+        var current = Int32(item)
+        while current >= 0 {
+            components.append(name(of: Int(current)))
+            current = parents[Int(current)]
+        }
+        return root + "/" + components.reversed().joined(separator: "/")
+    }
+
+    private func children(of folder: Int32) -> Range<Int> {
+        let first = folder == Self.rootItem ? firstRootChild : firstChildren[Int(folder)]
+        guard first != Self.noItem else { return 0..<0 }
+        var end = Int(first)
+        while end < count && parents[end] == folder { end += 1 }
+        return Int(first)..<end
+    }
+
+    private func subfolders(of folder: Int32) -> [FolderKey: Int32] {
+        var found: [FolderKey: Int32] = [:]
+        for child in children(of: folder) {
+            if let id = folderIDs[Int32(child)] { found[FolderKey(name: name(of: child), id: id)] = Int32(child) }
+        }
+        return found
+    }
+
+    /// The indexed folder at a path relative to the root; `nil` when the crawl did not enter it.
+    func folder(at relativePath: String) -> Int32? {
+        var folder = Self.rootItem
+        for component in relativePath.split(separator: "/") {
+            guard let next = children(of: folder).first(where: { folderIDs[Int32($0)] != nil && name(of: $0) == component }) else {
+                return nil
+            }
+            folder = Int32(next)
+        }
+        return folder
+    }
+
+    /// Every item below `folder`.
+    func subtree(of folder: Int32) -> Range<Int> {
+        guard folder != Self.rootItem else { return 0..<count }
+        let first = children(of: folder).lowerBound
+        guard !children(of: folder).isEmpty else { return 0..<0 }
+        // Items below the folder come first, all others after them: find where that flips.
+        var low = first, high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if isItem(middle, below: folder) { low = middle + 1 } else { high = middle }
+        }
+        return first..<low
+    }
+
+    private func isItem(_ item: Int, below folder: Int32) -> Bool {
+        var current = parents[item]
+        // An item always comes after the folder that holds it.
+        while current > folder { current = parents[Int(current)] }
+        return current == folder
+    }
+
+    func matches(for pattern: NamePattern, in range: Range<Int>, limit: Int) -> [Int] {
+        var hits: [Int] = []
+        names.withUnsafeBufferPointer { names in
+            nameStarts.withUnsafeBufferPointer { starts in
+                for item in range {
+                    let end = (item + 1 < starts.count ? Int(starts[item + 1]) : names.count) - 1
+                    guard pattern.matches(names, from: Int(starts[item]), to: end) else { continue }
+                    hits.append(item)
+                    if hits.count >= limit { break }
                 }
             }
         }
-        return found.flatMap { $0 }
-    }
-
-    private static func contains(_ names: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int,
-                                 _ pattern: UnsafeBufferPointer<UInt8>) -> Bool {
-        let length = pattern.count
-        guard end - start >= length else { return false }
-        let firstByte = pattern[0]
-        let lastStart = end - length
-        var position = start
-        while position <= lastStart {
-            if fold(names[position]) == firstByte {
-                var offset = 1
-                while offset < length && fold(names[position + offset]) == pattern[offset] { offset += 1 }
-                if offset == length { return true }
-            }
-            position += 1
-        }
-        return false
-    }
-
-    private static func path(of item: Int, in snapshot: Snapshot) -> String {
-        var components: [String] = []
-        var current = item
-        while current >= 0 {
-            let start = Int(snapshot.nameStarts[current])
-            let end = (current + 1 < snapshot.nameStarts.count ? Int(snapshot.nameStarts[current + 1]) : snapshot.names.count) - 1
-            components.append(String(decoding: snapshot.names[start..<end], as: UTF8.self))
-            current = Int(snapshot.parents[current])
-        }
-        return snapshot.root + "/" + components.reversed().joined(separator: "/")
+        return hits
     }
 }

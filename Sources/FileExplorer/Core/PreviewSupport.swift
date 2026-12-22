@@ -42,7 +42,6 @@ enum PreviewSupport {
 
     private static let fontExtensions: Set<String> = ["ttf", "otf", "ttc"]
     private static let rasterExtensions: Set<String> = ["icns"]
-    private static let audioExtensions: Set<String> = ["caf", "m4b"]
     private static let quickLookExtensions: Set<String> = [
         "doc", "docx", "odt", "pages",
         "xls", "xlsx", "ods", "numbers",
@@ -84,7 +83,6 @@ enum PreviewSupport {
         case .file:
             if isTextPreviewable(ext: ext, lowerName: lowerName, kind: item.kind) { return .text }
             if rasterExtensions.contains(ext) { return .rasterImage }
-            if audioExtensions.contains(ext) { return .audio }
             if quickLookExtensions.contains(ext) { return .quickLookDocument }
             return .none
         case .folder, .drive, .app, .archive, .diskImage, .executable:

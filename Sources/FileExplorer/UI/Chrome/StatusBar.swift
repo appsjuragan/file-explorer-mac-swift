@@ -7,7 +7,8 @@ struct StatusBar: View {
 
     private var summary: String {
         if model.isHome { return "" }
-        let count = "\(model.items.count) item\(model.items.count == 1 ? "" : "s")"
+        let shown = model.isGallery ? model.visibleItems.count : model.items.count
+        let count = "\(shown) \(model.isGallery ? "media file" : "item")\(shown == 1 ? "" : "s")"
         let total = model.isInArchive ? count + "   |   Read-only archive" : count
         let selected = model.selectionDigest
         guard !selected.items.isEmpty else { return total }

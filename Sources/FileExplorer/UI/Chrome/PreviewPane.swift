@@ -188,6 +188,9 @@ struct PreviewPane: View {
 
     private func load(_ item: FileItem) async {
         resetState()
+        // Holding an arrow key moves on before this ends, so big files passed over are never opened.
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        guard !Task.isCancelled else { return }
         info = await model.loadProperties(item.path)
         guard !Task.isCancelled else { return }
 

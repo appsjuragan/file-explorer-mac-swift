@@ -340,7 +340,8 @@ final class FolderViewStore {
         let orderingChanged =
             updated.sortKey != current.sortKey ||
             updated.sortDirection != current.sortDirection ||
-            updated.groupBy != current.groupBy
+            updated.groupBy != current.groupBy ||
+            (updated.viewMode == .gallery) != (current.viewMode == .gallery)      // the gallery lists media only
         didChange.send(Change(path: key, orderingChanged: orderingChanged))
         scheduleSave()
     }

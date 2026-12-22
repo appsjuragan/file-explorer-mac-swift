@@ -65,7 +65,7 @@ Latest package: `File-Explorer-replace-Finder.zip` (contains everything listed h
   by Finder; "boot time" is a login item, not a boot service; other apps pick the change up at
   their next launch.
 - Search index: names in one contiguous buffer (about 30 MB per million items, estimated),
-  rebuilt only when a search finds it missing or older than 60 seconds, held in memory only.
+  brought up to date by searches (only folders macOS reports as changed are read again), held in memory only.
 - `scripts/build-dmg.sh` builds `dist/File-Explorer-<version>.dmg` with macOS's own tools.
   Without a Developer ID it is ad-hoc signed.
 

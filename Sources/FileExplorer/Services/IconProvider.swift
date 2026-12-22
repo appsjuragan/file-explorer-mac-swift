@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// Native icons and Quick Look thumbnails behind small bounded caches.
 ///
 /// Memory strategy: type icons are cached per extension (not per file), thumbnails live in an
-/// `NSCache` with a byte budget, and only images/videos/PDFs ask Quick Look for a thumbnail.
+/// `NSCache` with a byte budget, and only media files and PDFs ask Quick Look for a thumbnail.
 @MainActor
 final class IconProvider {
     static let shared = IconProvider()
@@ -13,6 +13,9 @@ final class IconProvider {
     private let typeIcons = NSCache<NSString, NSImage>()
     private let pathIcons = NSCache<NSString, NSImage>()
     private let thumbnails = NSCache<NSString, NSImage>()
+    /// Files Quick Look could not draw (music without cover art, unsupported video), so
+    /// scrolling back to one doesn't open it again.
+    private let withoutThumbnail = NSCache<NSString, NSNull>()
     /// List-row bitmaps keyed by their source icon. Keys are weak, so an entry goes away
     /// with the icon it was made from (about 4 KB each while alive).
     private let listBitmaps = NSMapTable<NSImage, NSImage>(
@@ -25,11 +28,13 @@ final class IconProvider {
     private static let listIconPoints: CGFloat = 18
     private static let listIconScale: CGFloat = 2
     private static let maxListBitmaps = 1024
+    private static let bigFileBytes: Int64 = 32 * 1024 * 1024
 
     private init() {
         typeIcons.countLimit = 256
         pathIcons.countLimit = 256
         thumbnails.totalCostLimit = 48 * 1024 * 1024
+        withoutThumbnail.countLimit = 4_096
     }
 
     /// The icon as a fixed-size bitmap, for list rows that always draw it at that size.
@@ -92,6 +97,7 @@ final class IconProvider {
     /// goes idle in the background and when macOS reports memory pressure.
     func releaseMemory() {
         thumbnails.removeAllObjects()
+        withoutThumbnail.removeAllObjects()
         listBitmaps.removeAllObjects()
     }
 
@@ -113,27 +119,34 @@ final class IconProvider {
     // MARK: Thumbnails
 
     /// Callback flavour for recycled collection cells; returns a request to cancel on reuse.
-    /// Returns nil (and calls nothing) when the kind doesn't warrant a thumbnail.
+    /// Returns nil (and calls nothing) when the item keeps its type icon.
+    ///
+    /// Quick Look decodes in its own process and `cancel` stops it there, so scrolling past
+    /// large videos and photos costs this app neither memory nor work.
     @discardableResult
     func thumbnail(for item: FileItem, points: CGFloat, scale: CGFloat,
                    completion: @escaping @MainActor (NSImage) -> Void) -> QLThumbnailGenerator.Request? {
-        guard FileKinds.thumbnailKinds.contains(item.kind), !item.isDirectory else { return nil }
-        // Items inside an archive have no file for Quick Look to read; they keep their type icon.
-        guard ArchiveService.shared.location(for: item.path) == nil else { return nil }
+        guard Self.hasThumbnail(item) else { return nil }
         let key = Self.key(item, points) as NSString
         if let hit = thumbnails.object(forKey: key) {
             completion(hit)
             return nil
         }
-        let request = QLThumbnailGenerator.Request(
-            fileAt: URL(fileURLWithPath: item.path), size: CGSize(width: points, height: points),
-            scale: scale, representationTypes: .thumbnail)
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
-            guard let rep else { return }
-            let image = rep.nsImage
+        guard withoutThumbnail.object(forKey: key) == nil else { return nil }
+        // Big files take long to decode, so they show a rough thumbnail until the real one is ready.
+        let request = Self.request(for: item, points: points, scale: scale,
+                                   types: item.size >= Self.bigFileBytes ? [.lowQualityThumbnail, .thumbnail] : .thumbnail)
+        QLThumbnailGenerator.shared.generateRepresentations(for: request) { [weak self] rep, type, error in
+            let image = rep?.nsImage
+            let cost = rep.map { Self.cost(of: $0.cgImage) } ?? 0
+            let wasCancelled = (error as? QLThumbnailError)?.code == .requestCancelled
             Task { @MainActor in
-                self?.thumbnails.setObject(image, forKey: key, cost: Int(points * points * scale * scale * 4))
-                completion(image)
+                if let image {
+                    if type == .thumbnail { self?.thumbnails.setObject(image, forKey: key, cost: cost) }
+                    completion(image)
+                } else if type == .thumbnail && !wasCancelled {
+                    self?.withoutThumbnail.setObject(NSNull(), forKey: key)
+                }
             }
         }
         return request
@@ -145,19 +158,29 @@ final class IconProvider {
 
     /// Async flavour for SwiftUI (`.task`), which cancels with the view.
     func thumbnail(for item: FileItem, points: CGFloat, scale: CGFloat) async -> NSImage? {
-        guard FileKinds.thumbnailKinds.contains(item.kind), !item.isDirectory else { return nil }
-        // Items inside an archive have no file for Quick Look to read; they keep their type icon.
-        guard ArchiveService.shared.location(for: item.path) == nil else { return nil }
+        guard Self.hasThumbnail(item) else { return nil }
         let key = Self.key(item, points) as NSString
         if let hit = thumbnails.object(forKey: key) { return hit }
-        let request = QLThumbnailGenerator.Request(
-            fileAt: URL(fileURLWithPath: item.path), size: CGSize(width: points, height: points),
-            scale: scale, representationTypes: .thumbnail)
+        let request = Self.request(for: item, points: points, scale: scale, types: .thumbnail)
         guard let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) else { return nil }
         let image = rep.nsImage
-        thumbnails.setObject(image, forKey: key, cost: Int(points * points * scale * scale * 4))
+        thumbnails.setObject(image, forKey: key, cost: Self.cost(of: rep.cgImage))
         return image
     }
+
+    /// Items inside an archive have no file for Quick Look to read; they keep their type icon.
+    private static func hasThumbnail(_ item: FileItem) -> Bool {
+        FileKinds.thumbnailKinds.contains(item.kind) && !item.isDirectory
+            && ArchiveService.shared.location(for: item.path) == nil
+    }
+
+    private static func request(for item: FileItem, points: CGFloat, scale: CGFloat,
+                                types: QLThumbnailGenerator.Request.RepresentationTypes) -> QLThumbnailGenerator.Request {
+        QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: item.path), size: CGSize(width: points, height: points),
+                                     scale: scale, representationTypes: types)
+    }
+
+    nonisolated private static func cost(of image: CGImage) -> Int { image.bytesPerRow * image.height }
 
     private static func key(_ item: FileItem, _ points: CGFloat) -> String {
         "\(item.path)|\(Int(points))|\(Int(item.modified))"

@@ -176,7 +176,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
             .store(in: &bag)
         prefs.$value
             .map { ItemOrdering.Settings(showHidden: $0.showHidden, sortKey: $0.sortKey,
-                                         sortDirection: $0.sortDirection, groupBy: $0.groupBy) }
+                                         sortDirection: $0.sortDirection, groupBy: $0.groupBy,
+                                         mediaOnly: $0.viewMode == .gallery) }
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
@@ -233,6 +234,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     var viewMode: ViewMode { currentFolderView.viewMode }
+    var isGallery: Bool { viewMode == .gallery }
     var sortKey: SortKey { currentFolderView.sortKey }
     var sortDirection: SortDirection { currentFolderView.sortDirection }
     var groupBy: GroupKey { currentFolderView.groupBy }
@@ -374,7 +376,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     private var settings: ItemOrdering.Settings {
         let view = currentFolderView
         return ItemOrdering.Settings(showHidden: showHidden, sortKey: view.sortKey,
-                                     sortDirection: view.sortDirection, groupBy: view.groupBy)
+                                     sortDirection: view.sortDirection, groupBy: view.groupBy,
+                                     mediaOnly: view.viewMode == .gallery)
     }
 
     var isHome: Bool { currentPath == PathUtils.home }
@@ -523,20 +526,22 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func reloadCurrentDirectorySilently() {
         guard !isHome, !isSearchResults, fs.isDirectory(currentPath) else { return }
         let path = currentPath
-        let fs = fs, settings = settings
+        let fs = fs, settings = settings, shownItems = items
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<Loaded, FileOpError> in
+            // Success with nil: nothing changed, so there is nothing to sort, index or redraw.
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<Loaded?, FileOpError> in
                 do {
                     let items = try fs.readDirectory(path)
+                    guard items != shownItems else { return .success(nil) }
+                    FileIndexWorker.shared.indexLoadedItems(items, in: path)          // also invalidates stale stats
                     return .success(Loaded.make(items, settings))
                 } catch { return .failure(FileOpError(wrapping: error)) }
             }.value
-            guard let self, !Task.isCancelled, self.currentPath == path else { return }
+            guard let self, !Task.isCancelled, self.currentPath == path, !self.isSearchResults else { return }
             switch result {
             case .success(let loaded):
-                if loaded.items != self.items {
+                if let loaded {
                     self.apply(loaded)
-                    FileIndexWorker.shared.indexLoadedItems(loaded.items, in: path)   // also invalidates stale stats
                     self.reloadTreeBranch(for: path)
                 }
             case .failure(let error):
@@ -569,6 +574,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
             let result = await Task.detached(priority: .userInitiated) { () -> Result<Loaded, FileOpError> in
                 do {
                     let items = try fs.readDirectory(path)
+                    FileIndexWorker.shared.indexLoadedItems(items, in: path)
                     return .success(Loaded.make(items, settings))
                 } catch { return .failure(FileOpError(wrapping: error)) }
             }.value
@@ -576,7 +582,6 @@ final class ExplorerModel: ObservableObject, Identifiable {
             switch result {
             case .success(let loaded):
                 self.apply(loaded)
-                FileIndexWorker.shared.indexLoadedItems(loaded.items, in: path)
             case .failure(let error): self.fail(error)
             }
         }
@@ -638,7 +643,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
         static let empty = Loaded(items: [], visible: [], sections: [], indexByPath: [:], settings: nil)
 
         static func make(_ items: [FileItem], _ s: ItemOrdering.Settings) -> Loaded {
-            let visible = ItemOrdering.visible(items, showHidden: s.showHidden, sortKey: s.sortKey, direction: s.sortDirection)
+            let visible = ItemOrdering.visible(items, showHidden: s.showHidden, sortKey: s.sortKey,
+                                               direction: s.sortDirection, mediaOnly: s.mediaOnly)
             var index = [String: Int](minimumCapacity: visible.count)
             for (i, item) in visible.enumerated() { index[item.path] = i }
             return Loaded(items: items, visible: visible, sections: ItemOrdering.sections(visible, groupBy: s.groupBy),
@@ -657,12 +663,20 @@ final class ExplorerModel: ObservableObject, Identifiable {
         indexByPath = loaded.indexByPath
         selectionDigestCache = nil
         listVersion += 1
+        // Items that left the view (deleted, or filtered out by the gallery or "hidden items")
+        // must leave the selection too, or Delete would act on files the user can't see.
+        let stillVisible = selection.filter { indexByPath[$0] != nil }
+        if stillVisible.count != selection.count { selection = stillVisible }
     }
 
     private func apply(_ loaded: Loaded) {
         setLayout(loaded)
         isLoading = false
         loadError = nil
+        if isGallery, let requested = pendingRenamePath ?? pendingSelectPath, indexByPath[requested] == nil,
+           loaded.items.contains(where: { $0.path == requested }) {
+            flash("“\(PathUtils.basename(requested))” is in this folder, but the gallery shows only media files.")
+        }
         if let pending = pendingRenamePath {
             pendingRenamePath = nil
             if indexByPath[pending] != nil {
@@ -675,8 +689,6 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 selection = [toSelect]
             }
         }
-        let stillVisible = selection.filter { indexByPath[$0] != nil }
-        if stillVisible.count != selection.count { selection = stillVisible }
         // Sort/group/hidden settings changed while this was loading: lay it out again.
         if loaded.settings != settings { recompute(settings) }
     }
@@ -1778,7 +1790,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     /// archive, the selected items (or everything shown) go to a folder the user picks.
     func extractSelection() {
         if let location = archiveLocation {
-            let chosen = selection.isEmpty ? visibleItems.map(\.path) : Array(selection)
+            let chosen = selection.isEmpty ? (isGallery ? items : visibleItems).map(\.path) : Array(selection)
             guard !chosen.isEmpty else { flash("Nothing to extract"); return }
             let suggested = PathUtils.parent(location.archivePath)
             guard let destination = SystemActions.chooseFolder(startingAt: suggested, prompt: "Extract") else { return }
@@ -1940,7 +1952,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         await Task.detached(priority: .userInitiated) { () -> [FileItem]? in
             guard let paths = NameIndex.shared.search(query, under: root) else { return nil }
             // One stat per hit: items deleted since the index was built drop out here.
-            return paths.compactMap { try? fs.fileItem(at: $0) }
+            return concurrentMap(paths.count) { try? fs.fileItem(at: paths[$0]) }.compactMap { $0 }
         }.value
     }
 
@@ -1961,6 +1973,12 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func setViewMode(_ mode: ViewMode) {
         if isHome {
+            // On Home the choice becomes the default for every folder, and a gallery hides
+            // everything that isn't media.
+            guard mode != .gallery else {
+                flash("Open a folder first, then choose Gallery.")
+                return
+            }
             prefs.value.viewMode = mode
         } else {
             folderViews.update(path: currentPath, fallback: defaultFolderView) {

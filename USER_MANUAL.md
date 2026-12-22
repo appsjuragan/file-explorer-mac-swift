@@ -131,6 +131,10 @@ A progress card with a **Cancel** button appears at the bottom right during long
 ## 6. Views, sorting and grouping
 
 - **View** menu in the command bar: Details, List, Small, Tiles, Medium, Large and Extra large icons.
+- **Gallery** (View menu) turns the folder into a media gallery: large thumbnails of its pictures,
+  videos and audio files, and nothing else. Audio files show their cover art. Subfolders and other
+  files are hidden, not removed; pick any other view to see them again. Like the other views it is
+  remembered per folder. On Home, open a folder first.
 - **Sort** menu: by name, date modified, type or size, ascending or descending. In Details view
   you can also click a column header.
 - **Group by** collects items under headings (for example by type or date).
@@ -151,10 +155,13 @@ instantly. The index:
 
 - holds file names in memory only, never on disk;
 - leaves out hidden items, `~/Library`, the insides of apps and libraries, and build folders;
-- is refreshed when you search, not in the background.
+- is brought up to date when you search. macOS tells it which folders changed, so only those are
+  read again.
 
-Searches the index cannot answer (other drives, hidden items shown, accented letters in the
-query) use the regular disk search, which is slower but complete.
+Several words may be typed in any order, and `.pdf` or `ext:pdf` finds files of one type.
+
+Searches the index cannot answer (other drives, hidden items shown, size filters, accented
+letters in the query) use the regular disk search, which is slower but complete.
 
 ## 8. Archives
 

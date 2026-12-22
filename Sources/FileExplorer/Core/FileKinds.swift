@@ -5,9 +5,10 @@ enum FileKinds {
     private static let extensionMap: [String: FileKind] = {
         var map: [String: FileKind] = [:]
         func register(_ kind: FileKind, _ exts: [String]) { exts.forEach { map[$0] = kind } }
-        register(.image, ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "tiff", "tif", "heic", "heif", "ico", "avif"])
-        register(.video, ["mp4", "mov", "avi", "mkv", "webm", "flv", "wmv", "m4v", "mpg", "mpeg", "3gp"])
-        register(.audio, ["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "aiff", "opus"])
+        register(.image, ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "tiff", "tif", "heic", "heif", "ico", "avif",
+                          "jfif", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"])
+        register(.video, ["mp4", "mov", "avi", "mkv", "webm", "flv", "wmv", "m4v", "mpg", "mpeg", "3gp", "m2ts", "ogv"])
+        register(.audio, ["mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "aiff", "aif", "opus", "caf", "m4b"])
         register(.pdf, ["pdf"])
         register(.document, ["doc", "docx", "odt", "rtf", "pages"])
         register(.spreadsheet, ["xls", "xlsx", "ods", "csv", "numbers"])
@@ -59,6 +60,9 @@ enum FileKinds {
     static func label(for item: FileItem) -> String { label(kind: item.kind, ext: item.ext) }
 
     /// Kinds worth asking Quick Look for a real thumbnail. Others use the type icon,
-    /// which is far cheaper in a folder with thousands of documents.
-    static let thumbnailKinds: Set<FileKind> = [.image, .video, .pdf]
+    /// which is far cheaper in a folder with thousands of documents. Audio files show cover art.
+    static let thumbnailKinds = mediaKinds.union([.pdf])
+
+    /// What the Gallery view shows.
+    static let mediaKinds: Set<FileKind> = [.image, .video, .audio]
 }
