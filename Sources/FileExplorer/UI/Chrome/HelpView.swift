@@ -337,7 +337,8 @@ private extension HelpTopic {
                 HelpSection("Display Options", [
                     .bullets([
                         "View menu: Switch between Details, List, Small, Tiles, Medium, Large, and Extra large icons.",
-                        "Gallery: Shows only the folder's pictures, videos, and audio files (with cover art) as large thumbnails. Other items are hidden, not removed; choose another view to see them.",
+                        "Gallery: Shows only the folder's pictures, videos, and audio files (with cover art). Other items are hidden, not removed; choose another view to see them.",
+                        "Gallery viewer: Double-click a file to see it over the whole window. ← and → move to the previous and next file, Esc closes.",
                         "Sort menu: Sort by Name, Date modified, Type, or Size (Ascending or Descending). In Details view, click any column header.",
                         "Group by: Group items under headings by Type, Date modified, or Size.",
                         "Hidden items: Toggle with ⇧⌘. or View › Hidden Items.",

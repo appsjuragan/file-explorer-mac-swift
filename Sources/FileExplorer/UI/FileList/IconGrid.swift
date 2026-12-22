@@ -19,7 +19,13 @@ struct IconGridView: NSViewRepresentable {
 // MARK: - Geometry (mirrors the sizes of the Electron layout)
 
 struct GridStyle: Equatable {
-    enum Layout { case vertical, horizontal, tile }
+    enum Layout {
+        case vertical, horizontal, tile
+        /// Edge-to-edge pictures: the Gallery's columns, and the strip under its viewer.
+        case masonry, filmstrip
+
+        var isPicture: Bool { self == .masonry || self == .filmstrip }
+    }
 
     let layout: Layout
     let cell: NSSize
@@ -28,6 +34,9 @@ struct GridStyle: Equatable {
     let rowGap: CGFloat
     let inset: CGFloat
 
+    static let filmstrip = GridStyle(layout: .filmstrip, cell: NSSize(width: 80, height: 54), icon: 96, columnGap: 8, rowGap: 0, inset: 8)
+
+    /// `cell` is the smallest column in the Gallery; its cells are as tall as their pictures.
     static func make(for mode: ViewMode) -> GridStyle {
         switch mode {
         case .list: return GridStyle(layout: .horizontal, cell: NSSize(width: 232, height: 26), icon: 16, columnGap: 6, rowGap: 1, inset: 8)
@@ -35,7 +44,7 @@ struct GridStyle: Equatable {
         case .tiles: return GridStyle(layout: .tile, cell: NSSize(width: 264, height: 56), icon: 40, columnGap: 6, rowGap: 6, inset: 10)
         case .medium: return GridStyle(layout: .vertical, cell: NSSize(width: 100, height: 116), icon: 48, columnGap: 4, rowGap: 4, inset: 12)
         case .large: return GridStyle(layout: .vertical, cell: NSSize(width: 124, height: 142), icon: 72, columnGap: 4, rowGap: 4, inset: 12)
-        case .gallery: return GridStyle(layout: .vertical, cell: NSSize(width: 196, height: 224), icon: 168, columnGap: 8, rowGap: 8, inset: 12)
+        case .gallery: return GridStyle(layout: .masonry, cell: NSSize(width: 280, height: 187), icon: 480, columnGap: 8, rowGap: 8, inset: 12)
         case .extraLarge, .details: return GridStyle(layout: .vertical, cell: NSSize(width: 152, height: 172), icon: 104, columnGap: 4, rowGap: 4, inset: 12)
         }
     }
@@ -48,11 +57,14 @@ final class FileCollectionView: NSCollectionView, FileListControl {
     weak var model: ExplorerModel?
     var contextMenuProvider: ((NSEvent) -> NSMenu?)?
     var onDraggingExited: (() -> Void)?
+    /// Plain arrow keys in the Gallery, whose layout AppKit can't navigate by itself. True when handled.
+    var onArrowKey: ((UInt16) -> Bool)?
 
     override func menu(for event: NSEvent) -> NSMenu? { contextMenuProvider?(event) }
 
     override func keyDown(with event: NSEvent) {
         if let model, FileListKeys.handle(event, model: model, nativeTypeSelect: false) { return }
+        if event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]), onArrowKey?(event.keyCode) == true { return }
         super.keyDown(with: event)
     }
 
@@ -97,12 +109,19 @@ final class GridCell: NSCollectionViewItem {
     private(set) var path = ""
     private(set) var currentItem: FileItem?
     var onOpen: (() -> Void)?
+    /// Called with the picture's size when a thumbnail arrives.
+    var onPicture: ((NSSize) -> Void)?
 
     private var style = GridStyle.make(for: .large)
     private let iconView = NSImageView()
     private let nameField = NSTextField(wrappingLabelWithString: "")
     private let detailField = NSTextField(labelWithString: "")
+    private let playBadge = NSImageView()
     private var thumbnailRequest: QLThumbnailGenerator.Request?
+    /// True once `iconView` holds the file's own picture instead of its type icon.
+    private var showsPicture = false { didSet { updatePictureParts() } }
+    /// Pictures hide their name, so it has to come back while it is edited.
+    var isRenaming = false { didSet { updatePictureParts() } }
 
     var nameTextField: NSTextField { nameField }
 
@@ -124,7 +143,11 @@ final class GridCell: NSCollectionViewItem {
         detailField.textColor = .secondaryLabelColor
         detailField.maximumNumberOfLines = 2
         detailField.lineBreakMode = .byTruncatingTail
-        [iconView, nameField, detailField].forEach(container.addSubview)
+        playBadge.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: nil)
+        playBadge.symbolConfiguration = NSImage.SymbolConfiguration(paletteColors: [.white, .black.withAlphaComponent(0.5)])
+        playBadge.imageScaling = .scaleProportionallyUpOrDown
+        nameField.backgroundColor = .textBackgroundColor
+        [iconView, playBadge, nameField, detailField].forEach(container.addSubview)
         view = container
     }
 
@@ -136,7 +159,10 @@ final class GridCell: NSCollectionViewItem {
         MainActor.assumeIsolated { IconProvider.shared.cancel(thumbnailRequest) }
         thumbnailRequest = nil
         iconView.image = nil
+        showsPicture = false
+        isRenaming = false
         onOpen = nil
+        onPicture = nil
         isDropTarget = false
         currentItem = nil
     }
@@ -152,7 +178,7 @@ final class GridCell: NSCollectionViewItem {
         nameField.stringValue = item.name
         nameField.textColor = item.storage.nameColor ?? .labelColor
         nameField.alphaValue = alpha
-        nameField.alignment = style.layout == .vertical ? .center : .left
+        nameField.alignment = style.layout == .vertical || style.layout == .masonry ? .center : .left
         nameField.maximumNumberOfLines = style.layout == .vertical ? 3 : 1
         nameField.lineBreakMode = style.layout == .vertical ? .byTruncatingTail : .byTruncatingMiddle
         nameField.cell?.wraps = style.layout == .vertical
@@ -160,8 +186,9 @@ final class GridCell: NSCollectionViewItem {
         nameField.isEditable = false
         iconView.alphaValue = alpha
         (view as? GridCellContainer)?.tooltipProvider = { [weak self] in
-            self?.currentItem.map(FileTooltipHelper.tooltip(for:))
+            self?.currentItem.map { (style.layout.isPicture ? $0.name + "\n" : "") + FileTooltipHelper.tooltip(for: $0) }
         }
+        view.setAccessibilityLabel(item.name)
         FileTooltipHelper.prefetch(for: item)
 
         switch style.layout {
@@ -176,18 +203,47 @@ final class GridCell: NSCollectionViewItem {
 
         MainActor.assumeIsolated {
             IconProvider.shared.cancel(thumbnailRequest)
-            if !keepsImage { iconView.image = IconProvider.shared.icon(for: item) }
+            if !keepsImage {
+                iconView.image = IconProvider.shared.icon(for: item)
+                showsPicture = false
+            }
             thumbnailRequest = IconProvider.shared.thumbnail(for: item, points: style.icon, scale: scale) { [weak self] image in
                 guard let self, self.path == item.path else { return }
                 self.iconView.image = image
+                self.showsPicture = true
+                self.onPicture?(image.size)
             }
         }
         view.needsLayout = true
         updateAppearance()
     }
 
+    private func updatePictureParts() {
+        guard isViewLoaded else { return }
+        let isPicture = style.layout.isPicture
+        nameField.isHidden = isPicture && !isRenaming && (showsPicture || style.layout == .filmstrip)
+        nameField.drawsBackground = isPicture && isRenaming
+        playBadge.isHidden = !(isPicture && showsPicture && currentItem?.kind == .video)
+        view.needsLayout = true
+    }
+
+    /// Selected pictures get a thick border and a tint of the accent color behind them.
+    private func updatePictureAppearance(_ theme: ThemeStyle) {
+        let isMarked = isSelected || isDropTarget
+        view.layer?.cornerRadius = 0
+        view.layer?.backgroundColor = (isMarked ? theme.accentColor : .quaternaryLabelColor).cgColor
+        view.layer?.borderColor = (isMarked ? theme.accentColor : .white).cgColor
+        view.layer?.borderWidth = isMarked ? 3 : (style.layout == .filmstrip ? 1 : 0)
+        iconView.alphaValue = isMarked ? 0.65 : (currentItem?.isHidden == true ? 0.55 : 1)
+    }
+
     private func updateAppearance() {
         let theme = ThemeManager.style
+        view.layer?.masksToBounds = style.layout.isPicture
+        if style.layout.isPicture {
+            view.effectiveAppearance.performAsCurrentDrawingAppearance { updatePictureAppearance(theme) }
+            return
+        }
         view.layer?.cornerRadius = theme.itemRadius
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             if isDropTarget {
@@ -229,7 +285,23 @@ final class GridCell: NSCollectionViewItem {
             let x = icon + 16, width = max(10, b.width - x - 6)
             nameField.frame = NSRect(x: x, y: b.height - 22, width: width, height: 16)
             detailField.frame = NSRect(x: x, y: 4, width: width, height: max(10, b.height - 28))
+        case .masonry, .filmstrip:
+            layoutPicture(in: b)
         }
+    }
+
+    private func layoutPicture(in bounds: NSRect) {
+        let icon = min(style.icon, bounds.height * 0.5, 72)
+        var size = NSSize(width: icon, height: icon)
+        if showsPicture, let picture = iconView.image?.size, picture.width > 0, picture.height > 0 {
+            // Fill the cell; what sticks out is clipped.
+            let scale = max(bounds.width / picture.width, bounds.height / picture.height)
+            size = NSSize(width: picture.width * scale, height: picture.height * scale)
+        }
+        iconView.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        let badge = min(40, bounds.height / 2)
+        playBadge.frame = NSRect(x: bounds.midX - badge / 2, y: bounds.midY - badge / 2, width: badge, height: badge)
+        nameField.frame = NSRect(x: 8, y: 8, width: max(10, bounds.width - 16), height: 18)
     }
 }
 
@@ -260,6 +332,13 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
     let host: FileListHostView
     private let collection: FileCollectionView
     private let layout = NSCollectionViewFlowLayout()
+    private let masonry = MasonryLayout()
+    /// Height ÷ width of the Gallery's pictures, by path, as far as known.
+    private var ratios: [String: CGFloat] = [:]
+    private var ratiosTask: Task<Void, Never>?
+    private var isRelayoutScheduled = false
+    private static let unknownRatio: CGFloat = 2.0 / 3
+    private static let ratioBatch = 32
     private var sections: [ItemSection] = []
     private var indexForPath: [String: IndexPath] = [:]
     private var lastVersion = -1
@@ -307,6 +386,11 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         collection.setDraggingSourceOperationMask(.every, forLocal: false)
         collection.contextMenuProvider = { [weak self] event in self?.contextMenu(for: event) }
         collection.onDraggingExited = { [weak self] in self?.clearDropHighlight() }
+        collection.onArrowKey = { [weak self] key in self?.moveSelection(arrowKey: key) ?? false }
+        masonry.ratios = { [weak self] in
+            guard let self else { return [] }
+            return self.sections.map { $0.items.map { self.ratios[$0.path] ?? ($0.kind == .audio ? 1 : Self.unknownRatio) } }
+        }
     }
 
     private func setDropTarget(at indexPath: IndexPath?) {
@@ -342,6 +426,8 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
             // keeps the other cells' thumbnails, which a full reload would start over.
             lastVersion = model.listVersion
             sections = model.sections
+            for item in changed { ratios[item.path] = nil }
+            if !changed.isEmpty { loadRatios() }
             for item in changed where item.path != editingPath {
                 guard let indexPath = indexForPath[item.path],
                       let cell = collection.item(at: indexPath) as? GridCell else { continue }
@@ -360,6 +446,8 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
             suppress = true
             collection.reloadData()
             suppress = false
+            ratios = ratios.filter { indexForPath[$0.key] != nil }
+            loadRatios()
         }
         // See DetailsTable.sync: skip resolving the selection when nothing it depends on changed.
         if reloaded || model.selectionRevision != lastSelectionRevision {
@@ -378,6 +466,60 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         layout.sectionInset = NSEdgeInsets(top: newStyle.inset, left: newStyle.inset, bottom: newStyle.inset, right: newStyle.inset)
         layout.headerReferenceSize = newGrouped ? NSSize(width: 0, height: 32) : .zero
         layout.invalidateLayout()
+        masonry.headerHeight = newGrouped ? 32 : 0
+        masonry.invalidateLayout()
+        let wanted = newStyle.layout == .masonry ? masonry : layout
+        if collection.collectionViewLayout !== wanted { collection.collectionViewLayout = wanted }
+    }
+
+    // MARK: Gallery
+
+    /// Reads the shapes of the listed files in display order, so the top of the gallery settles first.
+    private func loadRatios() {
+        ratiosTask?.cancel()
+        guard currentStyle.layout == .masonry, !model.isInArchive else { return }
+        let missing = sections.flatMap(\.items).filter { $0.kind != .audio && ratios[$0.path] == nil }
+        ratiosTask = Task { [weak self] in
+            for start in stride(from: 0, to: missing.count, by: Self.ratioBatch) {
+                let found = await MediaShapes.ratios(of: Array(missing[start..<min(start + Self.ratioBatch, missing.count)]))
+                guard let self, !Task.isCancelled else { return }
+                self.addRatios(found)
+            }
+        }
+    }
+
+    private func addRatios(_ found: [String: CGFloat]) {
+        let new = found.filter { ratios[$0.key] != $0.value }
+        guard !new.isEmpty else { return }
+        ratios.merge(new) { $1 }
+        guard !isRelayoutScheduled else { return }
+        isRelayoutScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            self?.isRelayoutScheduled = false
+            self?.masonry.invalidateLayout()
+        }
+    }
+
+    /// ← and → follow the file order, ↑ and ↓ stay in the column.
+    private func moveSelection(arrowKey: UInt16) -> Bool {
+        guard currentStyle.layout == .masonry, (123...126).contains(arrowKey) else { return false }
+        let shown = sections.flatMap(\.items)
+        guard let current = model.selection.compactMap({ indexForPath[$0] }).min() else {
+            model.selectFirst()
+            return true
+        }
+        let path = sections[current.section].items[current.item].path
+        switch arrowKey {
+        case 123, 124:
+            let next = (shown.firstIndex { $0.path == path } ?? 0) + (arrowKey == 123 ? -1 : 1)
+            if shown.indices.contains(next) { model.selectOne(shown[next].path) }
+        default:
+            if let next = masonry.geometry?.verticalNeighbor(section: current.section, item: current.item, below: arrowKey == 125) {
+                model.selectOne(sections[next.section].items[next.item].path)
+            }
+        }
+        return true
     }
 
     private func syncSelection() {
@@ -415,6 +557,13 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
 
     private func show(_ item: FileItem, in cell: GridCell) {
         let scale = collection.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        if currentStyle.layout == .masonry && ratios[item.path] == nil {
+            // SVG drawings, cover art and some videos only show their shape once drawn.
+            cell.onPicture = { [weak self] size in
+                guard let self, size.width > 0, self.ratios[item.path] == nil else { return }
+                self.addRatios([item.path: size.height / size.width])
+            }
+        }
         cell.configure(item: item, style: currentStyle, scale: scale)
         cell.onOpen = { [weak self] in self?.model.openItem(item) }
     }
@@ -455,6 +604,7 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
         collection.scrollToItems(at: [ip], scrollPosition: .nearestVerticalEdge)
         DispatchQueue.main.async { [weak self] in
             guard let self, let cell = self.collection.item(at: ip) as? GridCell else { return }
+            cell.isRenaming = true
             let field = cell.nameTextField
             field.isEditable = true
             field.isSelectable = true
@@ -477,6 +627,7 @@ final class IconGridController: NSObject, NSCollectionViewDataSource, NSCollecti
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let path = editingPath else { return }
         editingPath = nil
+        indexForPath[path].flatMap { collection.item(at: $0) as? GridCell }?.isRenaming = false
         field.isEditable = false
         field.isSelectable = false
         field.delegate = nil

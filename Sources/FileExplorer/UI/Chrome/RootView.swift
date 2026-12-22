@@ -66,6 +66,9 @@ struct RootView: View {
             }
         }
         .background(WindowAccessor { window in configure(window) })
+        .overlay {
+            if let item = model.viewedItem { MediaViewer(model: model, item: item).ignoresSafeArea() }
+        }
         .overlay(alignment: .bottomTrailing) { overlays.padding(16) }
         .sheet(item: $model.pendingTransfer) { ConflictSheet(model: model, transfer: $0) }
         .sheet(item: $model.pendingCompression) { CompressionDialog(model: model, pending: $0) }

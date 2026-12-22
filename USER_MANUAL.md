@@ -131,8 +131,11 @@ A progress card with a **Cancel** button appears at the bottom right during long
 ## 6. Views, sorting and grouping
 
 - **View** menu in the command bar: Details, List, Small, Tiles, Medium, Large and Extra large icons.
-- **Gallery** (View menu) turns the folder into a media gallery: large thumbnails of its pictures,
-  videos and audio files, and nothing else. Audio files show their cover art. Subfolders and other
+- **Gallery** (View menu) turns the folder into a photo wall of its pictures, videos and audio files, and
+  nothing else. Pictures keep their shape; hover over one to see its name. Audio files show their
+  cover art. **Double-click** a file (or press Return) to see it over the whole window, with the
+  others in a strip below: ← and → move through them, a click in the strip jumps to a file, Esc
+  closes. To open a file in another app, right-click it and choose Open with. Subfolders and other
   files are hidden, not removed; pick any other view to see them again. Like the other views it is
   remembered per folder. On Home, open a folder first.
 - **Sort** menu: by name, date modified, type or size, ascending or descending. In Details view

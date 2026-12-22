@@ -8,6 +8,12 @@ SwiftUI, Quick Look or FSEvents has not been compiled: run `swift build && swift
 
 - **Gallery** is a `ViewMode` drawn by the existing icon grid. `ItemOrdering.Settings.mediaOnly`
   filters the list, so sorting, grouping, search results and archives work as in other views.
+- **Photo wall:** `MasonryGeometry` places each picture in the shortest column; `MasonryLayout` hands
+  the frames to the grid. Shapes come from file headers (`MediaShapes`), read in batches in display
+  order. Cloud files that are not on the Mac are skipped, because reading them would download them.
+- **Viewer:** `MediaViewer` covers the window while `ExplorerModel.viewedItem` is set. It decodes to
+  the screen's size (4096 px at most), and one file at a time. The details pane and the viewer share
+  `PreviewLoader.loadMedia`. The strip below reuses the grid's recycled cells.
 - Items a view stops showing also leave the selection (`setLayout`). Before, hiding hidden items
   kept them selected, so Delete could act on files that were not on screen.
 - Files of 32 MB and more show Quick Look's rough thumbnail first, then the real one. Files Quick
@@ -16,7 +22,8 @@ SwiftUI, Quick Look or FSEvents has not been compiled: run `swift build && swift
   used to reload everything, which restarted every thumbnail still being made.
 - The details pane waits 80 ms before opening a file, so arrowing past large files skips them, and
   it no longer reads undecodable images over 25 MB into memory.
-- The thumbnail cache counts real bitmap sizes toward its 48 MB limit.
+- The thumbnail cache counts real bitmap sizes toward its limit, now 128 MB (it was 48 MB)
+  because gallery pictures are larger. It is still emptied in the background and under memory pressure.
 
 ## Search index
 

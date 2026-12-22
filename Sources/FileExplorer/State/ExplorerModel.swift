@@ -98,6 +98,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     @Published private(set) var clipboard: FileClipboard?
     @Published private(set) var osClipboardHasFiles = false
     @Published private(set) var renamingPath: String?
+    /// What the Gallery's viewer shows; `nil` while it is closed.
+    @Published private(set) var viewedItem: FileItem?
     private var pendingRenamePath: String?
     private var pendingSelectPath: String?
 
@@ -657,6 +659,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     private func setLayout(_ loaded: Loaded) {
         layoutTask?.cancel()
+        let viewedIndex = viewedItem.flatMap { viewed in
+            viewerMediaItems.firstIndex(where: { $0.path == viewed.path })
+        } ?? 0
         items = loaded.items
         visibleItems = loaded.visible
         sections = loaded.sections
@@ -667,6 +672,17 @@ final class ExplorerModel: ObservableObject, Identifiable {
         // must leave the selection too, or Delete would act on files the user can't see.
         let stillVisible = selection.filter { indexByPath[$0] != nil }
         if stillVisible.count != selection.count { selection = stillVisible }
+        // A file deleted while it is being viewed gives way to the one after it.
+        if let viewed = viewedItem {
+            let media = viewerMediaItems
+            if viewMode.opensMediaInViewer, !media.isEmpty {
+                let next = media.first(where: { $0.path == viewed.path })
+                    ?? media[min(viewedIndex, media.count - 1)]
+                showInViewer(next)
+            } else {
+                closeViewer()
+            }
+        }
     }
 
     private func apply(_ loaded: Loaded) {
@@ -733,6 +749,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
         selection = select.map { [$0] } ?? []
         pendingSelectPath = select
         renamingPath = nil
+        closeViewer()
         isAddressEditing = false
         cancelSearch(reload: false)
         load(path)
@@ -966,6 +983,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
             return
         }
         recordRecent(item.path)
+        if viewMode.opensMediaInViewer && !item.isDirectory && indexByPath[item.path] != nil && FileKinds.mediaKinds.contains(item.kind) {
+            showInViewer(item)
+            return
+        }
         if item.opensAsFolder { navigate(to: item.path) }
         else if ArchiveService.isArchiveName(item.name) { navigate(to: item.path) }     // browse it like a folder
         else if let error = SystemActions.open(item.path) { flash(error) }
@@ -996,8 +1017,32 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     func openSelection() {
         let chosen = selectedItems
-        if chosen.count == 1 { openItem(chosen[0]) }
+        if let first = chosen.first, chosen.count == 1 || isGallery { openItem(first) }
         else { chosen.filter { !$0.isDirectory || $0.kind == .app }.forEach(openItem) }
+    }
+
+    // MARK: Media viewer
+
+    /// Media files currently shown in display order (powers the viewer's filmstrip and ← / → stepping).
+    var viewerMediaItems: [FileItem] {
+        sections.flatMap(\.items).filter { !$0.isDirectory && FileKinds.mediaKinds.contains($0.kind) }
+    }
+
+    func showInViewer(_ item: FileItem) {
+        if viewedItem != item { viewedItem = item }
+        setSelection([item.path])
+    }
+
+    /// Moves to the next (1) or previous (-1) media file in the order the view shows them.
+    func stepViewer(by offset: Int) {
+        let shown = viewerMediaItems
+        guard let viewed = viewedItem, let index = shown.firstIndex(where: { $0.path == viewed.path }),
+              shown.indices.contains(index + offset) else { return }
+        showInViewer(shown[index + offset])
+    }
+
+    func closeViewer() {
+        if viewedItem != nil { viewedItem = nil }
     }
 
     func openPath(_ path: String) {
@@ -1419,6 +1464,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func beginRename(_ path: String? = nil) {
         guard let target = path ?? (selection.count == 1 ? selection.first : nil) else { return }
         guard !isInArchive else { flash(Self.readOnlyArchiveMessage); return }
+        closeViewer()                              // the name is edited in the list
         selection = [target]
         renamingPath = target
     }
@@ -2500,6 +2546,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
     }
 
     func requestFocus(_ target: FocusTarget) {
+        closeViewer()                              // it covers the search and address fields
         focusSerial += 1
         focusRequest = FocusRequest(target: target, serial: focusSerial)
     }

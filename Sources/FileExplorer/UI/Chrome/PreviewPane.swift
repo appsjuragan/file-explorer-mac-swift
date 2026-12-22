@@ -1,4 +1,3 @@
-import AVFoundation
 import SwiftUI
 
 /// Details pane: native file viewer (images, PDF, audio, video, RTF, text/code, fonts,
@@ -14,6 +13,8 @@ struct PreviewPane: View {
     @State private var mediaFacts = PreviewMediaFacts()
 
     private var subject: String? {
+        // The viewer covers this pane, so nothing may keep playing here.
+        guard model.viewedItem == nil else { return nil }
         if model.selection.count == 1 { return model.selection.first }
         return nil
     }
@@ -204,20 +205,16 @@ struct PreviewPane: View {
         let scale = NSScreen.main?.backingScaleFactor ?? 2
 
         switch viewerKind {
-        case .rasterImage:
-            if let loaded = await PreviewLoader.loadRasterImage(path: item.path, fileSize: item.size) {
-                guard !Task.isCancelled else { return }
-                mediaFacts.pixelWidth = loaded.width
-                mediaFacts.pixelHeight = loaded.height
-                payload = .image(loaded.image, isAnimated: loaded.isAnimated)
+        case .rasterImage, .svgImage, .video, .audio:
+            if let loaded = await PreviewLoader.loadMedia(item, maxPixels: 1200) {
+                guard !Task.isCancelled else {
+                    loaded.payload.tearDown()
+                    return
+                }
+                mediaFacts = loaded.facts
+                payload = loaded.payload
             } else {
                 thumbnail = await IconProvider.shared.thumbnail(for: item, points: 160, scale: scale)
-            }
-
-        case .svgImage:
-            if let svgThumb = await IconProvider.shared.thumbnail(for: item, points: 360, scale: scale) {
-                guard !Task.isCancelled else { return }
-                payload = .image(svgThumb, isAnimated: false)
             }
 
         case .pdf:
@@ -227,29 +224,6 @@ struct PreviewPane: View {
                 payload = .pdf(pdf.document)
             } else {
                 thumbnail = await IconProvider.shared.thumbnail(for: item, points: 160, scale: scale)
-            }
-
-        case .video:
-            if let media = await PreviewLoader.inspectMedia(path: item.path, includeVideoTrack: true, includeMetadata: false) {
-                guard !Task.isCancelled else { return }
-                mediaFacts.duration = media.duration
-                if let size = media.dimensions {
-                    mediaFacts.pixelWidth = Int(size.width.rounded())
-                    mediaFacts.pixelHeight = Int(size.height.rounded())
-                }
-                let player = AVPlayer(url: URL(fileURLWithPath: item.path))
-                let ratio = media.dimensions.map { $0.width / max(1, $0.height) } ?? (16.0 / 9.0)
-                payload = .video(player, aspectRatio: ratio)
-            } else {
-                thumbnail = await IconProvider.shared.thumbnail(for: item, points: 160, scale: scale)
-            }
-
-        case .audio:
-            if let media = await PreviewLoader.inspectMedia(path: item.path, includeVideoTrack: false, includeMetadata: true) {
-                guard !Task.isCancelled else { return }
-                mediaFacts.duration = media.duration
-                let controller = AudioPreviewController(url: URL(fileURLWithPath: item.path), duration: media.duration)
-                payload = .audio(controller, artwork: media.artwork, title: media.title, artist: media.artist)
             }
 
         case .richText:

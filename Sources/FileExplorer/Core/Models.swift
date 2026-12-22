@@ -110,6 +110,14 @@ enum ViewMode: String, Codable, CaseIterable, Identifiable {
         case .gallery: return "photo.on.rectangle"
         }
     }
+
+    /// Modes where opening a media file shows the in-window full viewer instead of an external app.
+    var opensMediaInViewer: Bool {
+        switch self {
+        case .gallery, .extraLarge, .large, .medium, .small: return true
+        case .list, .details, .tiles: return false
+        }
+    }
 }
 
 enum SortKey: String, Codable, CaseIterable, Identifiable {

@@ -68,7 +68,6 @@ enum PreviewPayload {
 enum PreviewLoader {
     /// Larger files are only shown downsampled, or as a Quick Look thumbnail.
     nonisolated private static let maxInMemoryImageBytes: Int64 = 25 * 1024 * 1024
-    nonisolated private static let maxRasterPixels: CGFloat = 1200
     nonisolated private static let maxRichTextBytes = 2 * 1024 * 1024
 
     private enum LoadedImageBacking: Sendable {
@@ -76,7 +75,38 @@ enum PreviewLoader {
         case rawData(Data)
     }
 
-    static func loadRasterImage(path: String, fileSize: Int64) async -> (image: NSImage, isAnimated: Bool, width: Int?, height: Int?)? {
+    /// A picture, video or audio file, ready to show. `nil` when macOS can't read it.
+    static func loadMedia(_ item: FileItem, maxPixels: CGFloat) async -> (payload: PreviewPayload, facts: PreviewMediaFacts)? {
+        var facts = PreviewMediaFacts()
+        let url = URL(fileURLWithPath: item.path)
+        switch PreviewSupport.viewerKind(for: item) {
+        case .rasterImage:
+            guard let loaded = await loadRasterImage(path: item.path, fileSize: item.size, maxPixels: maxPixels) else { return nil }
+            facts.pixelWidth = loaded.width
+            facts.pixelHeight = loaded.height
+            return (.image(loaded.image, isAnimated: loaded.isAnimated), facts)
+        case .svgImage:
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            guard let image = await IconProvider.shared.thumbnail(for: item, points: maxPixels / scale, scale: scale) else { return nil }
+            return (.image(image, isAnimated: false), facts)
+        case .video:
+            guard let media = await inspectMedia(path: item.path, includeVideoTrack: true, includeMetadata: false) else { return nil }
+            facts.duration = media.duration
+            facts.pixelWidth = media.dimensions.map { Int($0.width.rounded()) }
+            facts.pixelHeight = media.dimensions.map { Int($0.height.rounded()) }
+            let ratio = media.dimensions.map { $0.width / max(1, $0.height) } ?? (16.0 / 9.0)
+            return (.video(AVPlayer(url: url), aspectRatio: ratio), facts)
+        case .audio:
+            guard let media = await inspectMedia(path: item.path, includeVideoTrack: false, includeMetadata: true) else { return nil }
+            facts.duration = media.duration
+            return (.audio(AudioPreviewController(url: url, duration: media.duration),
+                           artwork: media.artwork, title: media.title, artist: media.artist), facts)
+        default:
+            return nil
+        }
+    }
+
+    private static func loadRasterImage(path: String, fileSize: Int64, maxPixels: CGFloat) async -> (image: NSImage, isAnimated: Bool, width: Int?, height: Int?)? {
         let result: (backing: LoadedImageBacking, isAnimated: Bool, width: Int?, height: Int?)? = await Task.detached(priority: .utility) {
             let url = URL(fileURLWithPath: path)
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
@@ -85,15 +115,9 @@ enum PreviewLoader {
                 return (.rawData(data), false, nil, nil)
             }
 
-            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-            var width = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue
-            var height = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
-            if let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
-               (5...8).contains(orientation),
-               let w = width, let h = height {
-                width = h
-                height = w
-            }
+            let size = MediaShapes.pixelSize(of: source)
+            let width = size.map { Int($0.width) }
+            let height = size.map { Int($0.height) }
 
             let frameCount = CGImageSourceGetCount(source)
             if frameCount > 1 && fileSize <= maxInMemoryImageBytes,
@@ -104,7 +128,7 @@ enum PreviewLoader {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxRasterPixels,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceShouldCacheImmediately: true
             ]
             if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
@@ -315,6 +339,7 @@ struct NativeImageViewer: View {
     @Environment(\.theme) private var theme
     let image: NSImage
     let isAnimated: Bool
+    var maxHeight: CGFloat = 260
 
     var body: some View {
         Group {
@@ -326,7 +351,7 @@ struct NativeImageViewer: View {
                     .scaledToFit()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: 260)
+        .frame(maxWidth: .infinity, maxHeight: maxHeight)
         .background(
             RoundedRectangle(cornerRadius: theme.capped(6))
                 .fill(Color.primary.opacity(0.04))
@@ -473,6 +498,7 @@ struct NativeVideoPlayerView: View {
     @Environment(\.theme) private var theme
     let player: AVPlayer
     let aspectRatio: CGFloat
+    var maxHeight: CGFloat = 260
 
     private var boundedAspectRatio: CGFloat {
         min(max(aspectRatio, 0.5), 3.0)
@@ -481,7 +507,7 @@ struct NativeVideoPlayerView: View {
     var body: some View {
         AVKitPlayerRepresentable(player: player)
             .aspectRatio(boundedAspectRatio, contentMode: .fit)
-            .frame(maxWidth: .infinity, minHeight: 150, maxHeight: 260)
+            .frame(maxWidth: .infinity, minHeight: 150, maxHeight: maxHeight)
             .background(Color.black.opacity(0.9))
             .clipShape(RoundedRectangle(cornerRadius: theme.capped(6)))
             .overlay(

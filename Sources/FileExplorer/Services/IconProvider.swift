@@ -33,7 +33,7 @@ final class IconProvider {
     private init() {
         typeIcons.countLimit = 256
         pathIcons.countLimit = 256
-        thumbnails.totalCostLimit = 48 * 1024 * 1024
+        thumbnails.totalCostLimit = 128 * 1024 * 1024               // about 50 gallery pictures
         withoutThumbnail.countLimit = 4_096
     }
 
@@ -166,6 +166,11 @@ final class IconProvider {
         let image = rep.nsImage
         thumbnails.setObject(image, forKey: key, cost: Self.cost(of: rep.cgImage))
         return image
+    }
+
+    /// What a list already loaded, without starting any work.
+    func cachedThumbnail(for item: FileItem, points: CGFloat) -> NSImage? {
+        thumbnails.object(forKey: Self.key(item, points) as NSString)
     }
 
     /// Items inside an archive have no file for Quick Look to read; they keep their type icon.
