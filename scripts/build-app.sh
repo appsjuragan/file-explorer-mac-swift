@@ -10,11 +10,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# Prefer CommandLineTools to match macOS 15.5 SDK swiftmodules
-if [ -d "/Library/Developer/CommandLineTools" ]; then
-  export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
-fi
-
 APP_NAME="File Explorer"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
 OUT="dist"
@@ -25,13 +20,15 @@ if [ -f .env.signing ]; then
 fi
 
 echo "==> Building universal release binary"
-swift build -c release --arch arm64
-swift build -c release --arch x86_64
+ARM_BUILD=".build/release-arm64"
+X86_BUILD=".build/release-x86_64"
+swift build -c release --arch arm64 --scratch-path "$ARM_BUILD"
+swift build -c release --arch x86_64 --scratch-path "$X86_BUILD"
 mkdir -p "$OUT"
 BIN="$OUT/FileExplorer-bin"
 lipo -create -output "$BIN" \
-  "$(swift build -c release --arch arm64 --show-bin-path)/FileExplorer" \
-  "$(swift build -c release --arch x86_64 --show-bin-path)/FileExplorer"
+  "$(swift build -c release --arch arm64 --scratch-path "$ARM_BUILD" --show-bin-path)/FileExplorer" \
+  "$(swift build -c release --arch x86_64 --scratch-path "$X86_BUILD" --show-bin-path)/FileExplorer"
 
 echo "==> Assembling $APP"
 rm -rf "$APP"

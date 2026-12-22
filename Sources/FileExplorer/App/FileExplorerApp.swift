@@ -70,6 +70,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// Re-clicking the Dock icon after the last window was closed must bring back a window.
+    /// SwiftUI does not reliably recreate a WindowGroup window on reopen when the app keeps
+    /// running in the background after the last window is closed, and its captured
+    /// `openWindow` action only works once the app is active — so activate first, then open.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if sender.isHidden { sender.unhide(nil) }
+        let regularWindows = sender.windows.filter(Self.isRegularWindow)
+        if regularWindows.contains(where: { $0.isVisible && !$0.isMiniaturized }) { return true }
+        if let miniaturized = regularWindows.first(where: \.isMiniaturized) {
+            sender.activate(ignoringOtherApps: true)
+            miniaturized.deminiaturize(nil)
+            return true
+        }
+        sender.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            WindowRegistry.shared.openWindow?()
+            // Second chance: the very first open attempt can be swallowed while the app is
+            // still finishing activation, so verify and retry once.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                if !sender.windows.contains(where: { Self.isRegularWindow($0) && $0.isVisible && !$0.isMiniaturized }) {
+                    WindowRegistry.shared.openWindow?()
+                }
+            }
+        }
+        return true
+    }
+
+    /// True for normal app windows (main Explorer and Help windows), excluding panels,
+    /// menu bar status item windows (`NSStatusBarWindow`), menus, and other system chrome.
+    static func isRegularWindow(_ window: NSWindow) -> Bool {
+        !(window is NSPanel) && window.level == .normal && window.canBecomeMain
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         WindowRegistry.shared.saveAllSessions()
         AppPreferences.shared.flush()
