@@ -400,6 +400,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
     var canPaste: Bool { !isHome && !isInArchive && !isTrash && (clipboard != nil || osClipboardHasFiles) }
     /// Commands that change the current folder (new, rename, delete, cut) need a real one.
     var canModifyContents: Bool { !isHome && !isInArchive && !isTrash }
+    var canRestoreSelection: Bool { isTrash && selectedItems.contains { $0.originalLocation != nil } }
+    var canRestoreAnyTrashItem: Bool { isTrash && items.contains { $0.originalLocation != nil } }
 
     private static let readOnlyArchiveMessage = "Archives are read-only. Extract the items to change them."
     private static let archivePreviewBytes = 64 * 1024
@@ -1196,6 +1198,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
         guard destination != PathUtils.home, !sources.isEmpty else { return false }
         guard archives.location(for: destination) == nil else { return false }      // archives are read-only
         let dest = PathUtils.standardized(destination)
+        if PathUtils.isTrash(dest, homeDir: homeDir) {
+            return !sources.contains { PathUtils.isInside($0, root: dest) }
+        }
         for src in sources.map(PathUtils.standardized) {
             if PathUtils.isInside(dest, root: src) { return false }
             if op == .move && PathUtils.parent(src) == dest { return false }
@@ -1206,6 +1211,11 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func performTransfer(_ sources: [String], to destination: String, op: OpKind, clearCut: Bool = false) {
         guard !sources.isEmpty, destination != PathUtils.home else { return }
         guard archives.location(for: destination) == nil else { flash(Self.readOnlyArchiveMessage); return }
+        if PathUtils.isTrash(destination, homeDir: homeDir) {
+            guard !sources.contains(where: { PathUtils.isInside($0, root: trashPath) }) else { return }
+            delete(paths: sources)
+            return
+        }
         if let location = archives.location(for: sources[0]), !location.isRoot {
             // The sources live inside an archive: "copying" them means extracting.
             extractEntries(sources, to: destination)
@@ -1230,6 +1240,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     private func runTransfer(_ sources: [String], _ destination: String, _ op: OpKind,
                              _ policy: ConflictPolicy, _ clearCut: Bool) {
+        let movedFromTrash = op == .move && sources.contains {
+            TrashMetadata.isTrashDirectory(PathUtils.parent($0), homeDir: homeDir)
+        }
         operation = OpProgress(op: op, done: 0, total: sources.count, name: "")
         let fs = fs
         let sink = progressSink()
@@ -1243,6 +1256,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
             case .success(let done) where !done.moves.isEmpty:
                 self.record(op == .move ? .move(done.moves) : .copy(created: done.moves.map(\.to)))
             case .success: break
+            }
+            if movedFromTrash {
+                self.refreshTrashStatus()
+                NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
             }
             self.refresh()
         }
@@ -1331,6 +1348,56 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 }
             }
             if self.isTrash { self.selection = [] }
+            self.refreshTrashStatus()
+            NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
+            self.refresh()
+        }
+    }
+
+    func restoreSelectedFromTrash() {
+        restoreFromTrash(paths: selectedItems.map(\.path))
+    }
+
+    func restoreAllFromTrash() {
+        guard isTrash, !items.isEmpty else { return }
+        let restorable = items.filter { $0.originalLocation != nil }.map(\.path)
+        guard !restorable.isEmpty else {
+            flash("No items have a known original location to restore.")
+            return
+        }
+        guard SystemActions.confirm(
+            title: "Restore all items from Trash?",
+            message: "Are you sure you want to restore \(restorable.count) item\(restorable.count == 1 ? "" : "s") to their original locations?",
+            actionTitle: "Restore All"
+        ) else { return }
+        restoreFromTrash(paths: restorable)
+    }
+
+    func restoreFromTrash(paths: [String]) {
+        guard !paths.isEmpty, operation == nil else { return }
+        let fs = fs
+        Task { [weak self] in
+            let result = await self?.background { fs.restoreFromTrash(paths) }
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.flash(error.message)
+            case .success(let res):
+                res.restoredParents.forEach {
+                    FileIndexWorker.shared.invalidateFolderStats(for: $0)
+                    self.reloadTreeBranch(for: $0)
+                }
+                if !res.failed.isEmpty {
+                    self.flash("Couldn't restore: \(res.failed.joined(separator: ", "))")
+                } else if res.restoredPaths.count == 1 {
+                    self.flash("Restored “\(PathUtils.basename(res.restoredPaths[0]))”")
+                } else if !res.restoredPaths.isEmpty {
+                    self.flash("Restored \(res.restoredPaths.count) items")
+                }
+            case .none:
+                break
+            }
+            self.selection.subtract(paths)
             self.refreshTrashStatus()
             NotificationCenter.default.post(name: Self.trashDidChangeNotification, object: nil)
             self.refresh()
@@ -1465,7 +1532,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
         let trashRoot = trashPath
         let insideTrash = paths.allSatisfy { PathUtils.isInside($0, root: trashRoot) }
         if insideTrash {
-            let subject = paths.count == 1 ? "“\(PathUtils.basename(paths[0]))”" : "\(paths.count) items"
+            let subject = paths.count == 1
+                ? "“\(self.item(at: paths[0])?.name ?? PathUtils.basename(paths[0]))”"
+                : "\(paths.count) items"
             guard SystemActions.confirm(
                 title: "Delete \(subject) permanently?",
                 message: "You can't undo this action.",

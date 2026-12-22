@@ -25,6 +25,10 @@ struct FileItem: Identifiable, Hashable {
     let kind: FileKind
     /// How the bytes are stored; drives the Windows-style name colors.
     var storage: ItemStorage = .plain
+    /// For direct Trash items: original parent directory before deletion.
+    var originalLocation: String? = nil
+    /// For direct Trash items: when the item was moved to the Trash (seconds since 1970).
+    var deletedAt: TimeInterval? = nil
 
     var id: String { path }
 
@@ -107,16 +111,23 @@ enum ViewMode: String, Codable, CaseIterable, Identifiable {
 }
 
 enum SortKey: String, Codable, CaseIterable, Identifiable {
-    case name, modified, type, size, location
+    case name, modified, deleted, type, size, location
     var id: String { rawValue }
-    var title: String {
+    var title: String { title(inTrash: false) }
+
+    func title(inTrash: Bool) -> String {
         switch self {
         case .name: return "Name"
         case .modified: return "Date modified"
+        case .deleted: return "Date deleted"
         case .type: return "Type"
         case .size: return "Size"
-        case .location: return "Folder path"
+        case .location: return inTrash ? "Original location" : "Folder path"
         }
+    }
+
+    static func availableCases(isTrash: Bool) -> [SortKey] {
+        isTrash ? [.name, .location, .deleted, .modified, .type, .size] : [.name, .modified, .type, .size, .location]
     }
 }
 
@@ -290,6 +301,10 @@ struct PropertyInfo {
     let mode: String
     let kind: FileKind
     let typeLabel: String
+    /// For direct Trash items: original parent directory before deletion.
+    var originalLocation: String? = nil
+    /// For direct Trash items: when the item was moved to the Trash (seconds since 1970).
+    var deletedAt: TimeInterval? = nil
 }
 
 struct FolderSize: Equatable {

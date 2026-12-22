@@ -403,6 +403,16 @@ struct ContextMenuBuilder {
             menu.addItem(ClosureMenuItem("Open in new tab", symbol: "plus.rectangle.on.rectangle") { model.openInNewTab(path) })
             menu.addItem(ClosureMenuItem("Open in new window", symbol: "macwindow.badge.plus") { WindowRegistry.shared.open([path]) })
         }
+        if inTrash {
+            let canRestore = selection.contains { model.item(at: $0)?.originalLocation != nil }
+            menu.addItem(ClosureMenuItem("Restore", symbol: "arrow.uturn.backward", enabled: canRestore) {
+                model.restoreFromTrash(paths: selection)
+            })
+            menu.addItem(ClosureMenuItem("Delete permanently", symbol: "trash") {
+                model.delete(paths: selection)
+            })
+            menu.addItem(.separator())
+        }
         if isTargetEjectable {
             menu.addItem(ClosureMenuItem("Eject", symbol: "eject") { model.eject(path) })
         } else if selection.count > 1 && ejectableSelection.count == selection.count {
@@ -560,8 +570,8 @@ struct ContextMenuBuilder {
         menu.addItem(submenu("View", symbol: "rectangle.grid.2x2", ViewMode.allCases.map { mode in
             ClosureMenuItem(mode.title, symbol: mode.symbol, checked: model.viewMode == mode) { model.setViewMode(mode) }
         }))
-        var sort: [NSMenuItem] = SortKey.allCases.map { key in
-            ClosureMenuItem(key.title, checked: model.sortKey == key) {
+        var sort: [NSMenuItem] = SortKey.availableCases(isTrash: model.isTrash).map { key in
+            ClosureMenuItem(key.title(inTrash: model.isTrash), checked: model.sortKey == key) {
                 if model.sortKey != key { model.setSort(key) }
             }
         }
@@ -574,6 +584,9 @@ struct ContextMenuBuilder {
         }))
         menu.addItem(ClosureMenuItem("Refresh", symbol: "arrow.clockwise", key: "r", modifiers: .command) { model.refresh() })
         if model.isTrash {
+            menu.addItem(ClosureMenuItem("Restore all items", symbol: "arrow.uturn.backward", enabled: model.canRestoreAnyTrashItem) {
+                model.restoreAllFromTrash()
+            })
             menu.addItem(ClosureMenuItem("Empty Trash", symbol: "trash", enabled: !model.isTrashEmpty) { model.emptyTrash() })
         }
         menu.addItem(.separator())

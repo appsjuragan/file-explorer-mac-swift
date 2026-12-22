@@ -149,9 +149,16 @@ struct PreviewPane: View {
                     fact("Pages", Formatting.grouped(Int64(pages)))
                 }
                 fact("Size", info.isDirectory ? folderText : Formatting.bytes(info.size))
+                if let deletedAt = info.deletedAt {
+                    fact("Date deleted", Formatting.dateTime(deletedAt))
+                }
                 fact("Date modified", Formatting.dateTime(info.modified))
                 fact("Date created", Formatting.dateTime(info.created))
-                fact("Location", Formatting.abbreviatingHome(info.parent, home: model.homeDir))
+                if let originalLocation = info.originalLocation {
+                    fact("Original location", Formatting.abbreviatingHome(originalLocation, home: model.homeDir))
+                } else {
+                    fact("Location", Formatting.abbreviatingHome(info.parent, home: model.homeDir))
+                }
             }
         }
     }

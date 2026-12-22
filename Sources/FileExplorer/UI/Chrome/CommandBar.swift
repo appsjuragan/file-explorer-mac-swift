@@ -29,6 +29,12 @@ struct CommandBar: View {
                 .disabled(!hasSelection || model.isInArchive)
             if model.isTrash {
                 BarSeparator()
+                Button { model.restoreSelectedFromTrash() } label: {
+                    Label("Restore", systemImage: "arrow.uturn.backward").font(.system(size: 12))
+                }
+                .buttonStyle(.borderless)
+                .disabled(!model.canRestoreSelection)
+                .help("Restore selected items to their original locations")
                 Button { model.emptyTrash() } label: {
                     Label("Empty Trash", systemImage: "trash").font(.system(size: 12))
                 }
@@ -74,9 +80,10 @@ struct CommandBar: View {
 
     private var sortMenu: some View {
         Menu {
-            ForEach(SortKey.allCases) { key in
+            ForEach(SortKey.availableCases(isTrash: model.isTrash)) { key in
                 Button { if model.sortKey != key { model.setSort(key) } } label: {
-                    if model.sortKey == key { Label(key.title, systemImage: "checkmark") } else { Text(key.title) }
+                    if model.sortKey == key { Label(key.title(inTrash: model.isTrash), systemImage: "checkmark") }
+                    else { Text(key.title(inTrash: model.isTrash)) }
                 }
             }
             Divider()

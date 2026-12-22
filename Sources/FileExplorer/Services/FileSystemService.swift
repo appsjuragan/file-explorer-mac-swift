@@ -12,11 +12,21 @@ struct FileSystemService: Sendable {
     /// Built once: `resourceValues(forKeys:)` takes a Set, and rebuilding it per entry
     /// was a measurable share of listing time in large folders.
     private static let itemKeySet = Set(itemKeys)
+    private static let trashItemKeys: [URLResourceKey] = itemKeys + [.addedToDirectoryDateKey]
+    private static let trashItemKeySet = Set(trashItemKeys)
     private static let symlinkTargetKeys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey]
     private static let sizeScanKeys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
     private static let sizeScanKeySet = Set(sizeScanKeys)
     /// "Name - Copy (3)" → "Name". Compiled once instead of per paste.
     private static let copySuffixPattern = try? NSRegularExpression(pattern: #"^(.*?)(?: - Copy(?: \((\d+)\))?)?$"#)
+
+    private let trashStore: TrashMetadataStore
+    private let homeDirectoryOverride: String?
+
+    init(trashStore: TrashMetadataStore = .shared, homeDirectory: String? = nil) {
+        self.trashStore = trashStore
+        self.homeDirectoryOverride = homeDirectory
+    }
 
     private var fm: FileManager { .default }
 
@@ -25,9 +35,11 @@ struct FileSystemService: Sendable {
     func readDirectory(_ path: String) throws -> [FileItem] {
         do {
             let directory = URL(fileURLWithPath: path, isDirectory: true)
+            let isTrashDir = TrashMetadata.isTrashDirectory(path, homeDir: homeDirectory)
+            let trashMeta = isTrashDir ? trashStore.readMetadata(in: path, homeDir: homeDirectory) : [:]
             let urls = try fm.contentsOfDirectory(
                 at: directory,
-                includingPropertiesForKeys: Self.itemKeys,
+                includingPropertiesForKeys: isTrashDir ? Self.trashItemKeys : Self.itemKeys,
                 options: []
             )
             // Asked once per folder: volumes that cannot hold compressed files cost nothing extra.
@@ -35,7 +47,12 @@ struct FileSystemService: Sendable {
             var items: [FileItem] = []
             items.reserveCapacity(urls.count)
             // An entry we can't stat (permission, race with deletion) is skipped, not fatal.
-            for url in urls { if let item = try? makeItem(url, detectsStorage: detectsStorage) { items.append(item) } }
+            for url in urls {
+                let trashEntry = isTrashDir ? TrashMetadataStore.lookup(url.lastPathComponent, in: trashMeta) : nil
+                if let item = try? makeItem(url, detectsStorage: detectsStorage, isTrashEntry: isTrashDir, trashEntry: trashEntry) {
+                    items.append(item)
+                }
+            }
             return items
         } catch {
             throw FileOpError(wrapping: error)
@@ -43,11 +60,17 @@ struct FileSystemService: Sendable {
     }
 
     func fileItem(at path: String) throws -> FileItem {
-        do { return try makeItem(URL(fileURLWithPath: path)) } catch { throw FileOpError(wrapping: error) }
+        do {
+            let url = URL(fileURLWithPath: path)
+            let isTrashEntry = TrashMetadata.isTrashDirectory(PathUtils.parent(path), homeDir: homeDirectory)
+            let trashEntry = isTrashEntry ? trashStore.metadata(forItemAt: path, homeDir: homeDirectory) : nil
+            return try makeItem(url, isTrashEntry: isTrashEntry, trashEntry: trashEntry)
+        } catch { throw FileOpError(wrapping: error) }
     }
 
-    func makeItem(_ url: URL, detectsStorage: Bool = true) throws -> FileItem {
-        let values = try url.resourceValues(forKeys: Self.itemKeySet)
+    func makeItem(_ url: URL, detectsStorage: Bool = true, isTrashEntry: Bool = false,
+                  trashEntry: TrashEntryMetadata? = nil) throws -> FileItem {
+        let values = try url.resourceValues(forKeys: isTrashEntry ? Self.trashItemKeySet : Self.itemKeySet)
         let isLink = values.isSymbolicLink ?? false
         var isDirectory = values.isDirectory ?? false
         var size = Int64(values.fileSize ?? 0)
@@ -55,9 +78,13 @@ struct FileSystemService: Sendable {
             isDirectory = target.isDirectory ?? false
             size = Int64(target.fileSize ?? 0)
         }
-        let name = url.lastPathComponent
-        let ext = isDirectory ? "" : url.pathExtension.lowercased()
+        let diskName = url.lastPathComponent
+        let name = TrashMetadata.sanitizedOriginalName(trashEntry?.originalName) ?? diskName
+        let ext = isDirectory ? "" : (name as NSString).pathExtension.lowercased()
         let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let deletedAt: TimeInterval? = isTrashEntry
+            ? (values.addedToDirectoryDate?.timeIntervalSince1970 ?? trashEntry?.deletedAt)
+            : nil
         return FileItem(
             name: name,
             path: url.path,
@@ -72,7 +99,9 @@ struct FileSystemService: Sendable {
             storage: detectsStorage
                 ? Self.storage(of: url, isDirectory: isDirectory, isLink: isLink,
                                mayHaveAttributes: values.mayHaveExtendedAttributes)
-                : .plain
+                : .plain,
+            originalLocation: isTrashEntry ? trashEntry?.originalLocation : nil,
+            deletedAt: deletedAt
         )
     }
 
@@ -93,7 +122,7 @@ struct FileSystemService: Sendable {
 
     // MARK: - Locations
 
-    var homeDirectory: String { NSHomeDirectory() }
+    var homeDirectory: String { homeDirectoryOverride ?? NSHomeDirectory() }
 
     func quickLinks() -> [QuickLink] {
         var links = [QuickLink(name: "Home", path: homeDirectory, icon: .home)]
@@ -254,15 +283,69 @@ struct FileSystemService: Sendable {
     /// `moves` records where each item went, so the delete can be undone.
     func trash(_ paths: [String]) -> TrashResult {
         var result = TrashResult()
+        var recorded: [(trashPath: String, originalPath: String, deletedAt: TimeInterval)] = []
+        let now = Date().timeIntervalSince1970
         for path in paths {
             var resulting: NSURL?
             do {
                 try fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)
-                if let dest = (resulting as URL?)?.path { result.moves.append(FileMove(from: path, to: dest)) }
+                if let dest = (resulting as URL?)?.path {
+                    result.moves.append(FileMove(from: path, to: dest))
+                    recorded.append((trashPath: dest, originalPath: path, deletedAt: now))
+                }
             } catch {
                 result.failed.append(PathUtils.basename(path))
             }
         }
+        trashStore.recordBatch(recorded)
+        return result
+    }
+
+    struct TrashRestoreResult: Sendable {
+        var restoredPaths: [String] = []
+        var restoredParents: [String] = []
+        var failed: [String] = []
+    }
+
+    /// Restores Trash items to their original locations and original names (Windows Explorer style).
+    /// Recreates missing parent directories and picks a unique name on conflict instead of overwriting.
+    func restoreFromTrash(_ paths: [String]) -> TrashRestoreResult {
+        var result = TrashRestoreResult()
+        var removedKeys: [String] = []
+        var parents = Set<String>()
+        let metaByDir = trashMetadataByDirectory(for: paths)
+        for path in paths {
+            let std = PathUtils.standardized(path)
+            let dir = PathUtils.parent(std)
+            let diskName = PathUtils.basename(std)
+            let meta = metaByDir[dir].flatMap { TrashMetadataStore.lookup(diskName, in: $0) }
+            let displayName = TrashMetadata.sanitizedOriginalName(meta?.originalName) ?? diskName
+            guard let originalLocation = meta?.originalLocation, !originalLocation.isEmpty else {
+                result.failed.append(displayName)
+                continue
+            }
+            guard exists(std) else {
+                result.failed.append(displayName)
+                continue
+            }
+            do {
+                if !isDirectory(originalLocation) {
+                    try fm.createDirectory(atPath: originalLocation, withIntermediateDirectories: true)
+                }
+                var target = PathUtils.join(originalLocation, displayName)
+                if exists(target) {
+                    target = uniquePath(in: originalLocation, name: displayName)
+                }
+                try fm.moveItem(atPath: std, toPath: target)
+                removedKeys.append(std)
+                result.restoredPaths.append(target)
+                parents.insert(originalLocation)
+            } catch {
+                result.failed.append(displayName)
+            }
+        }
+        if !removedKeys.isEmpty { trashStore.remove(paths: removedKeys) }
+        result.restoredParents = Array(parents)
         return result
     }
 
@@ -301,13 +384,18 @@ struct FileSystemService: Sendable {
 
     func emptyTrash(progress: (@Sendable (OpProgress) -> Void)? = nil) -> EmptyTrashResult {
         var targets: [URL] = []
-        for dir in trashLocations() {
+        let dirs = trashLocations()
+        for dir in dirs {
             guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { continue }
             for url in urls where url.lastPathComponent != ".DS_Store" {
                 targets.append(url)
             }
         }
-        return deleteURLsPermanently(targets, progress: progress)
+        let result = deleteURLsPermanently(targets, progress: progress)
+        if result.failed.isEmpty {
+            trashStore.removeAll(under: dirs.map(\.path))
+        }
+        return result
     }
 
     func deletePermanently(_ paths: [String], progress: (@Sendable (OpProgress) -> Void)? = nil) -> EmptyTrashResult {
@@ -316,6 +404,7 @@ struct FileSystemService: Sendable {
 
     private func deleteURLsPermanently(_ targets: [URL], progress: (@Sendable (OpProgress) -> Void)? = nil) -> EmptyTrashResult {
         var result = EmptyTrashResult()
+        var removedPaths: [String] = []
         let reporter = ProgressThrottle(progress)
         for (idx, url) in targets.enumerated() {
             if Task.isCancelled { break }
@@ -323,11 +412,13 @@ struct FileSystemService: Sendable {
             reporter.report(OpProgress(op: .delete, done: idx, total: targets.count, name: name))
             do {
                 try fm.removeItem(at: url)
+                removedPaths.append(url.path)
                 result.removedCount += 1
             } catch {
                 result.failed.append(name)
             }
         }
+        if !removedPaths.isEmpty { trashStore.remove(paths: removedPaths) }
         if !targets.isEmpty {
             reporter.report(OpProgress(op: .delete, done: targets.count, total: targets.count, name: ""))
         }
@@ -337,11 +428,45 @@ struct FileSystemService: Sendable {
     /// Puts items back where they came from (Undo of a delete or move). If the original
     /// path is taken again, the item is restored next to it under a unique name.
     func restore(_ moves: [FileMove]) throws {
+        var removedFromTrash: [String] = []
+        defer { if !removedFromTrash.isEmpty { trashStore.remove(paths: removedFromTrash) } }
         for m in moves {
             var target = m.from
             if exists(target) { target = uniquePath(in: PathUtils.parent(m.from), name: PathUtils.basename(m.from)) }
-            do { try fm.moveItem(atPath: m.to, toPath: target) } catch { throw FileOpError(wrapping: error) }
+            do {
+                try fm.moveItem(atPath: m.to, toPath: target)
+                if TrashMetadata.isTrashDirectory(PathUtils.parent(m.to), homeDir: homeDirectory) {
+                    removedFromTrash.append(m.to)
+                }
+            } catch { throw FileOpError(wrapping: error) }
         }
+    }
+
+    private func trashMetadataByDirectory(for paths: [String]) -> [String: [String: TrashEntryMetadata]] {
+        var dirs = Set<String>()
+        for path in paths {
+            let parent = PathUtils.standardized(PathUtils.parent(path))
+            if TrashMetadata.isTrashDirectory(parent, homeDir: homeDirectory) {
+                dirs.insert(parent)
+            }
+        }
+        var out: [String: [String: TrashEntryMetadata]] = [:]
+        for dir in dirs {
+            out[dir] = trashStore.readMetadata(in: dir, homeDir: homeDirectory)
+        }
+        return out
+    }
+
+    private func resolvedTransferName(for source: String, metaByDir: [String: [String: TrashEntryMetadata]]) -> String {
+        let src = PathUtils.standardized(source)
+        let dir = PathUtils.parent(src)
+        let diskName = PathUtils.basename(src)
+        if let dirMeta = metaByDir[dir],
+           let entry = TrashMetadataStore.lookup(diskName, in: dirMeta),
+           let originalName = TrashMetadata.sanitizedOriginalName(entry.originalName) {
+            return originalName
+        }
+        return diskName
     }
 
     /// Whether two paths live on the same volume (drag-and-drop: same volume moves, else copies).
@@ -358,8 +483,9 @@ struct FileSystemService: Sendable {
     /// Names in `destination` that already exist among the sources.
     func conflicts(sources: [String], destination: String) -> [String] {
         let dest = PathUtils.standardized(destination)
+        let metaByDir = trashMetadataByDirectory(for: sources)
         return sources.compactMap { src in
-            let name = PathUtils.basename(src)
+            let name = resolvedTransferName(for: src, metaByDir: metaByDir)
             if PathUtils.standardized(PathUtils.parent(src)) == dest { return nil }
             return exists(PathUtils.join(dest, name)) ? name : nil
         }
@@ -369,14 +495,17 @@ struct FileSystemService: Sendable {
                   progress: (@Sendable (OpProgress) -> Void)? = nil) throws -> TransferResult {
         precondition(op == .copy || op == .move)
         let dest = PathUtils.standardized(destination)
+        let metaByDir = trashMetadataByDirectory(for: sources)
         let reporter = ProgressThrottle(progress)
         var moves: [FileMove] = []
+        var removedFromTrash: [String] = []
+        defer { if !removedFromTrash.isEmpty { trashStore.remove(paths: removedFromTrash) } }
         var done = 0
         for source in sources {
             if Task.isCancelled { break }
-            let name = PathUtils.basename(source)
-            reporter.report(OpProgress(op: op, done: done, total: sources.count, name: name))
             let src = PathUtils.standardized(source)
+            let name = resolvedTransferName(for: src, metaByDir: metaByDir)
+            reporter.report(OpProgress(op: op, done: done, total: sources.count, name: name))
             let sameFolder = PathUtils.parent(src) == dest
 
             if op == .move && sameFolder { done += 1; continue }
@@ -397,8 +526,12 @@ struct FileSystemService: Sendable {
                 }
             }
             do {
-                if op == .move { try fm.moveItem(atPath: src, toPath: target) }
-                else { try fm.copyItem(atPath: src, toPath: target) }   // clonefile on APFS
+                if op == .move {
+                    try fm.moveItem(atPath: src, toPath: target)
+                    if metaByDir[PathUtils.parent(src)] != nil { removedFromTrash.append(src) }
+                } else {
+                    try fm.copyItem(atPath: src, toPath: target)   // clonefile on APFS
+                }
             } catch { throw FileOpError(wrapping: error) }
             moves.append(FileMove(from: src, to: target))
             done += 1
@@ -454,7 +587,9 @@ struct FileSystemService: Sendable {
             let attrs = try fm.attributesOfItem(atPath: path)
             let isLink = (attrs[.type] as? FileAttributeType) == .typeSymbolicLink
             let target = isLink ? try? fm.destinationOfSymbolicLink(atPath: path) : nil
-            let item = try makeItem(url)
+            let isTrashEntry = TrashMetadata.isTrashDirectory(PathUtils.parent(path), homeDir: homeDirectory)
+            let trashEntry = isTrashEntry ? trashStore.metadata(forItemAt: path, homeDir: homeDirectory) : nil
+            let item = try makeItem(url, isTrashEntry: isTrashEntry, trashEntry: trashEntry)
             let access = (try? url.resourceValues(forKeys: [.contentAccessDateKey]))?.contentAccessDate
             let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
             return PropertyInfo(
@@ -463,7 +598,9 @@ struct FileSystemService: Sendable {
                 size: item.size, created: item.created, modified: item.modified,
                 accessed: access?.timeIntervalSince1970 ?? 0,
                 mode: Self.modeString(perms, isDirectory: item.isDirectory, isLink: isLink),
-                kind: item.kind, typeLabel: FileKinds.label(for: item)
+                kind: item.kind, typeLabel: FileKinds.label(for: item),
+                originalLocation: item.originalLocation,
+                deletedAt: item.deletedAt
             )
         } catch { throw FileOpError(wrapping: error) }
     }

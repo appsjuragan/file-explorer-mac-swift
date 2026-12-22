@@ -103,8 +103,15 @@ struct PropertiesSheet: View {
                 Divider()
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
                     row("Type", info.typeLabel)
-                    row("Location", info.parent)
+                    if let originalLocation = info.originalLocation {
+                        row("Original location", originalLocation)
+                    } else {
+                        row("Location", info.parent)
+                    }
                     row("Size", sizeText(info))
+                    if let deletedAt = info.deletedAt {
+                        row("Date deleted", Formatting.dateTime(deletedAt))
+                    }
                     row("Created", Formatting.dateTime(info.created))
                     row("Modified", Formatting.dateTime(info.modified))
                     row("Accessed", Formatting.dateTime(info.accessed))

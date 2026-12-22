@@ -22,16 +22,24 @@ enum ItemOrdering {
             switch sortKey {
             case .name: cmp = compareNames(a, b)
             case .modified: cmp = threeWay(a.modified, b.modified)
+            case .deleted: cmp = threeWay(a.deletedAt ?? a.modified, b.deletedAt ?? b.modified)
             case .size: cmp = threeWay(a.size, b.size)
             case .type:
                 cmp = threeWay(a.kind.rawValue, b.kind.rawValue)       // ASCII identifiers: no Foundation round-trip
                 if cmp == 0 { cmp = a.ext.compare(b.ext).rawValue }
                 if cmp == 0 { cmp = compareNames(a, b) }
             case .location:
-                cmp = a.path.localizedStandardCompare(b.path).rawValue
+                let locA = a.originalLocation ?? PathUtils.parent(a.path)
+                let locB = b.originalLocation ?? PathUtils.parent(b.path)
+                cmp = locA.localizedStandardCompare(locB).rawValue
                 if cmp == 0 { cmp = compareNames(a, b) }
             }
-            return cmp != 0 ? cmp * sign < 0 : compareNames(a, b) < 0
+            if cmp != 0 { return cmp * sign < 0 }
+            let nameCmp = compareNames(a, b)
+            if nameCmp != 0 { return nameCmp < 0 }
+            let delCmp = threeWay(a.deletedAt ?? a.modified, b.deletedAt ?? b.modified)
+            if delCmp != 0 { return delCmp > 0 }
+            return a.path.localizedStandardCompare(b.path).rawValue < 0
         }
     }
 

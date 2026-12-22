@@ -165,7 +165,11 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
         case item(FileItem)
     }
 
-    private static let defaultWidths: [String: CGFloat] = ["name": 320, "modified": 180, "type": 150, "size": 100, "location": 280]
+    private enum ColumnLayout { case normal, search, trash }
+
+    private static let defaultWidths: [String: CGFloat] = [
+        "name": 320, "modified": 180, "deleted": 165, "type": 150, "size": 100, "location": 280
+    ]
 
     let model: ExplorerModel
     let host: FileListHostView
@@ -179,7 +183,8 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
     private var editingPath: String?
     private var editCancelled = false
     private var locationColumn: NSTableColumn?
-    private var wasSearchResults: Bool = false
+    private var deletedColumn: NSTableColumn?
+    private var columnLayout: ColumnLayout = .normal
 
     init(model: ExplorerModel) {
         self.model = model
@@ -226,28 +231,23 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
         }
         let size = column("size", "Size", min: 70)
         size.headerCell.alignment = .right
+        let deleted = column("deleted", "Date deleted", min: 110)
+        deleted.isHidden = true
+        deletedColumn = deleted
         let location = column("location", "Folder path", min: 180, last: true)
         location.isHidden = true
         locationColumn = location
         [column("name", "Name", min: 140), column("modified", "Date modified", min: 110),
-         column("type", "Type", min: 80), size, location].forEach(table.addTableColumn)
+         column("type", "Type", min: 80), size, location, deleted].forEach(table.addTableColumn)
     }
 
     // MARK: Sync with the model
 
     func sync() {
-        let isSearch = model.isSearchResults
-        if isSearch != wasSearchResults {
-            wasSearchResults = isSearch
-            locationColumn?.isHidden = !isSearch
-            let sizeCol = table.tableColumns.first { $0.identifier.rawValue == "size" }
-            if isSearch {
-                sizeCol?.resizingMask = .userResizingMask
-                locationColumn?.resizingMask = [.autoresizingMask, .userResizingMask]
-            } else {
-                sizeCol?.resizingMask = [.autoresizingMask, .userResizingMask]
-            }
-            table.sizeToFit()
+        let desiredLayout: ColumnLayout = model.isTrash ? .trash : (model.isSearchResults ? .search : .normal)
+        if desiredLayout != columnLayout {
+            columnLayout = desiredLayout
+            applyColumnLayout(desiredLayout)
         }
 
         var reloaded = false
@@ -268,6 +268,37 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
             syncSelection()
         }
         syncRename()
+    }
+
+    private func applyColumnLayout(_ layout: ColumnLayout) {
+        let order: [String]
+        switch layout {
+        case .trash:
+            order = ["name", "location", "deleted", "modified", "type", "size"]
+            locationColumn?.title = "Original location"
+            locationColumn?.isHidden = false
+            deletedColumn?.isHidden = false
+            locationColumn?.resizingMask = .userResizingMask
+            deletedColumn?.resizingMask = .userResizingMask
+        case .search:
+            order = ["name", "modified", "type", "size", "location", "deleted"]
+            locationColumn?.title = "Folder path"
+            locationColumn?.isHidden = false
+            deletedColumn?.isHidden = true
+            locationColumn?.resizingMask = [.autoresizingMask, .userResizingMask]
+        case .normal:
+            order = ["name", "modified", "type", "size", "location", "deleted"]
+            locationColumn?.isHidden = true
+            deletedColumn?.isHidden = true
+            locationColumn?.resizingMask = [.autoresizingMask, .userResizingMask]
+        }
+        for (targetIndex, id) in order.enumerated() {
+            let currentIndex = table.column(withIdentifier: NSUserInterfaceItemIdentifier(id))
+            if currentIndex >= 0 && currentIndex != targetIndex {
+                table.moveColumn(currentIndex, toColumn: targetIndex)
+            }
+        }
+        table.sizeToFit()
     }
 
     private func rebuildRows() {
@@ -417,9 +448,15 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
     private func text(for column: String, _ item: FileItem) -> String {
         switch column {
         case "modified": return Formatting.dateTime(item.modified)
+        case "deleted": return item.deletedAt.map(Formatting.dateTime) ?? ""
         case "type": return FileKinds.label(for: item)
         case "size": return item.isDirectory ? "" : Formatting.bytes(item.size)
-        case "location": return PathUtils.parent(item.path)
+        case "location":
+            if model.isTrash {
+                guard let original = item.originalLocation else { return "" }
+                return Formatting.abbreviatingHome(original, home: model.homeDir)
+            }
+            return PathUtils.parent(item.path)
         default: return ""
         }
     }
@@ -442,7 +479,8 @@ final class DetailsTableController: NSObject, NSTableViewDataSource, NSTableView
 
     func tableViewColumnDidResize(_ notification: Notification) {
         guard !suppress, let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
-              column.identifier.rawValue != "size", column.identifier.rawValue != "location" else { return }
+              column.identifier.rawValue != "size", column.identifier.rawValue != "location",
+              column.identifier.rawValue != "deleted" else { return }
         model.setColumnWidth(column.identifier.rawValue, Double(column.width))
     }
 

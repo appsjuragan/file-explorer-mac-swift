@@ -5,32 +5,40 @@ import UniformTypeIdentifiers
 
 enum FileTooltipHelper {
     static func tooltip(for item: FileItem) -> String {
+        var lines: [String]
         if item.opensAsFolder, let location = ArchiveService.shared.location(for: item.path), !location.isRoot {
             // A folder inside an archive: its totals come from the archive's index, not from disk.
             let totals = ArchiveService.shared.totals(location)
-            return """
-            Total size: \(totals.map { Formatting.bytes($0.size) } ?? "Unknown")
-            Object count: \(totals.map { Formatting.grouped(Int64($0.files + $0.folders)) } ?? "Unknown")
-            Date modified: \(Formatting.dateTime(item.modified))
-            """
-        }
-        if item.opensAsFolder {
+            lines = [
+                "Total size: \(totals.map { Formatting.bytes($0.size) } ?? "Unknown")",
+                "Object count: \(totals.map { Formatting.grouped(Int64($0.files + $0.folders)) } ?? "Unknown")",
+                "Date modified: \(Formatting.dateTime(item.modified))"
+            ]
+        } else if item.opensAsFolder {
             let stats = FileIndexWorker.shared.folderStats(for: item.path)
             let more = stats?.isComplete == false ? "+" : ""
             let sizeText = stats.map { Formatting.bytes($0.totalSize) + more } ?? "Calculating..."
             let countText = stats.map { Formatting.grouped(Int64($0.objectCount)) + more } ?? "Calculating..."
             let dateText = Formatting.dateTime(max(stats?.lastModified ?? 0, item.modified))
-            return """
-            Total size: \(sizeText)
-            Object count: \(countText)
-            Date modified: \(dateText)
-            """
+            lines = [
+                "Total size: \(sizeText)",
+                "Object count: \(countText)",
+                "Date modified: \(dateText)"
+            ]
+        } else {
+            lines = [
+                "Size: \(Formatting.bytes(item.size))",
+                "Type: \(MimeTypeResolver.mimeType(for: item.ext))",
+                "Date modified: \(Formatting.dateTime(item.modified))"
+            ]
         }
-        return """
-        Size: \(Formatting.bytes(item.size))
-        Type: \(MimeTypeResolver.mimeType(for: item.ext))
-        Date modified: \(Formatting.dateTime(item.modified))
-        """
+        if let originalLocation = item.originalLocation {
+            lines.append("Original location: \(originalLocation)")
+        }
+        if let deletedAt = item.deletedAt {
+            lines.append("Date deleted: \(Formatting.dateTime(deletedAt))")
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Lets list cells warm the folder-stats cache for rows that are actually on screen,
