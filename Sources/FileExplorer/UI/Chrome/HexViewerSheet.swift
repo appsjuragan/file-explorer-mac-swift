@@ -27,6 +27,7 @@ struct HexViewerSheet: View {
     @State private var searchError: String?
     @State private var isSearching = false
     @State private var searchTask: Task<Void, Never>?
+    @StateObject private var selection = HexSelectionController()
 
     private let bytesPerRow = 16
     private static let maxBytesToLoad = 16 * 1024 * 1024 // 16 MB
@@ -58,7 +59,15 @@ struct HexViewerSheet: View {
         }
         .frame(minWidth: 780, idealWidth: 900, minHeight: 520, idealHeight: 620)
         .task { await loadFile() }
-        .onDisappear { searchTask?.cancel() }
+        .onAppear { selection.installKeyMonitor() }
+        .onDisappear {
+            searchTask?.cancel()
+            selection.removeKeyMonitor()
+        }
+        .onChange(of: data) { newData in
+            selection.data = newData
+            selection.clear()
+        }
     }
 
     // MARK: - Header
@@ -238,22 +247,25 @@ struct HexViewerSheet: View {
                     VStack(spacing: 0) {
                         columnHeader
                         Divider()
-                        ScrollView([.vertical, .horizontal]) {
-                            LazyVStack(alignment: .leading, spacing: 2) {
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(0..<rowCount, id: \.self) { row in
                                     HexRowView(
                                         rowIndex: row,
+                                        rowCount: rowCount,
                                         bytesPerRow: bytesPerRow,
                                         data: data,
                                         matches: matchesForRow(row),
-                                        activeMatch: currentMatch
+                                        activeMatch: currentMatch,
+                                        selection: selection
                                     )
                                     .id(row)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .contextMenu { rowContextMenu }
                         .background(Color(nsColor: .textBackgroundColor))
                         .onChange(of: currentMatchIndex) { _ in
                             scrollToCurrentMatch(proxy: proxy)
@@ -268,20 +280,68 @@ struct HexViewerSheet: View {
     }
 
     private var columnHeader: some View {
-        HStack(spacing: 16) {
-            Text("Offset  ")
-                .frame(width: 72, alignment: .leading)
-            Text("00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F")
-                .frame(width: 392, alignment: .leading)
+        HStack(spacing: HexColumnLayout.columnSpacing) {
+            Text("Offset")
+                .frame(width: HexColumnLayout.offsetWidth, alignment: .leading)
+            Text(buildHexHeaderAttributed())
+                .frame(width: HexColumnLayout.hexWidth, alignment: .leading)
             Text("ASCII")
-                .frame(width: 140, alignment: .leading)
-            Spacer()
+                .frame(width: HexColumnLayout.asciiWidth, alignment: .leading)
+            Spacer(minLength: 0)
         }
-        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+        .font(.system(size: HexColumnLayout.fontSize, weight: .semibold, design: .monospaced))
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, HexColumnLayout.horizontalPadding)
         .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func buildHexHeaderAttributed() -> AttributedString {
+        let hoveredCol = selection.hoveredOffset.map { $0 % bytesPerRow }
+        var result = AttributedString()
+        for i in 0..<bytesPerRow {
+            if i == 8 {
+                result.append(AttributedString(" "))
+            }
+            if i > 0 {
+                result.append(AttributedString(" "))
+            }
+            var chunk = AttributedString(String(format: "%02X", i))
+            if hoveredCol == i {
+                chunk.backgroundColor = HexColumnLayout.hoverBackground
+                chunk.foregroundColor = .accentColor
+            } else if !i.isMultiple(of: 2) {
+                chunk.backgroundColor = HexColumnLayout.alternateColumnBackground
+                chunk.foregroundColor = HexColumnLayout.alternateHeaderColumnColor
+            } else {
+                chunk.foregroundColor = HexColumnLayout.evenHeaderColumnColor
+            }
+            result.append(chunk)
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private var rowContextMenu: some View {
+        let hasSelection = selection.selectedRange != nil
+        if selection.lastPane == .ascii {
+            Button("Copy ASCII") { selection.copy(as: .ascii) }
+                .disabled(!hasSelection)
+            Button("Copy Hex") { selection.copy(as: .hex) }
+                .disabled(!hasSelection)
+        } else {
+            Button("Copy Hex") { selection.copy(as: .hex) }
+                .disabled(!hasSelection)
+            Button("Copy ASCII") { selection.copy(as: .ascii) }
+                .disabled(!hasSelection)
+        }
+        Divider()
+        Button("Select All") { selection.selectAll() }
+            .disabled(data.isEmpty)
+        if hasSelection {
+            Button("Clear Selection") { selection.clear() }
+        }
     }
 
     private var footer: some View {
@@ -295,7 +355,14 @@ struct HexViewerSheet: View {
                     .foregroundStyle(.orange)
             }
             Spacer()
-            if let match = currentMatch {
+            if let range = selection.selectedRange {
+                let count = range.count
+                let paneLabel = selection.lastPane == .hex ? "Hex" : "ASCII"
+                Text(String(format: "Selected: 0x%08X–0x%08X (%d %@) · Copy: %@",
+                            range.lowerBound, range.upperBound, count, count == 1 ? "byte" : "bytes", paneLabel))
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            } else if let match = currentMatch {
                 Text(String(format: "Match offset: 0x%08X (%d), length: %d", match.offset, match.offset, match.length))
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -427,32 +494,266 @@ struct HexViewerSheet: View {
     }
 }
 
+private enum HexSelectionPane {
+    case hex
+    case ascii
+}
+
+@MainActor
+private final class HexSelectionController: ObservableObject {
+    @Published var anchor: Int?
+    @Published var cursor: Int?
+    @Published var lastPane: HexSelectionPane = .hex
+    @Published var hoveredOffset: Int?
+
+    var data = Data()
+    private var isDragging = false
+    private var keyMonitor: Any?
+
+    var selectedRange: ClosedRange<Int>? {
+        guard let anchor, let cursor, !data.isEmpty else { return nil }
+        let maxIndex = data.count - 1
+        let a = min(max(anchor, 0), maxIndex)
+        let b = min(max(cursor, 0), maxIndex)
+        return min(a, b)...max(a, b)
+    }
+
+    func updateDrag(byteOffset: Int, pane: HexSelectionPane) {
+        guard !data.isEmpty else { return }
+        let clamped = min(max(byteOffset, 0), data.count - 1)
+        if !isDragging {
+            isDragging = true
+            anchor = clamped
+            cursor = clamped
+            lastPane = pane
+        } else {
+            cursor = clamped
+        }
+    }
+
+    func endDrag(byteOffset: Int) {
+        if !data.isEmpty {
+            let clamped = min(max(byteOffset, 0), data.count - 1)
+            cursor = clamped
+        }
+        isDragging = false
+    }
+
+    func selectAll() {
+        guard !data.isEmpty else { return }
+        anchor = 0
+        cursor = data.count - 1
+    }
+
+    func clear() {
+        anchor = nil
+        cursor = nil
+        hoveredOffset = nil
+        isDragging = false
+    }
+
+    func copy(as pane: HexSelectionPane) {
+        guard let range = selectedRange else { return }
+        let text: String
+        switch pane {
+        case .hex:
+            text = (range.lowerBound...range.upperBound)
+                .map { String(format: "%02X", data[data.startIndex + $0]) }
+                .joined(separator: " ")
+        case .ascii:
+            text = String((range.lowerBound...range.upperBound).map { offset -> Character in
+                let byte = data[data.startIndex + offset]
+                return (byte >= 0x20 && byte <= 0x7E) ? Character(UnicodeScalar(byte)) : "."
+            })
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" else {
+                return event
+            }
+            // Let standard copy handle text inside the search field.
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                return event
+            }
+            guard self.selectedRange != nil else { return event }
+            self.copy(as: self.lastPane)
+            return nil
+        }
+    }
+
+    func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    deinit {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+}
+
+private enum HexColumnLayout {
+    static let fontSize: CGFloat = 12
+    static let rowHeight: CGFloat = 19
+    static let horizontalPadding: CGFloat = 12
+    static let columnSpacing: CGFloat = 16
+    static let offsetWidth: CGFloat = 72
+    static let hexWidth: CGFloat = 392
+    static let asciiWidth: CGFloat = 140
+    static let alternateRowBackground = Color.primary.opacity(0.04)
+    static let alternateColumnBackground = Color.accentColor.opacity(0.09)
+    static let evenHeaderColumnColor = Color.secondary
+    static let alternateHeaderColumnColor = Color.primary
+    static let primarySelectionBackground = Color(nsColor: .selectedTextBackgroundColor)
+    static let secondarySelectionBackground = Color(nsColor: .selectedTextBackgroundColor).opacity(0.45)
+    static let hoverBackground = Color.accentColor.opacity(0.22)
+    static let otherMatchBackground = Color.yellow.opacity(0.35)
+
+    static let charWidth: CGFloat = {
+        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        return ("0" as NSString).size(withAttributes: [.font: font]).width
+    }()
+
+    static func byteOffset(
+        at location: CGPoint,
+        startRow: Int,
+        rowCount: Int,
+        bytesPerRow: Int,
+        dataCount: Int,
+        pane: HexSelectionPane
+    ) -> Int {
+        guard dataCount > 0, rowCount > 0 else { return 0 }
+        let rowDelta = Int(floor(location.y / rowHeight))
+        let targetRow = min(max(startRow + rowDelta, 0), rowCount - 1)
+        let col: Int
+        switch pane {
+        case .hex:
+            let charIndex = location.x / charWidth
+            if charIndex < 24 {
+                col = min(max(Int(floor((charIndex + 0.5) / 3.0)), 0), 7)
+            } else {
+                col = min(max(8 + Int(floor((charIndex - 24.5) / 3.0)), 8), bytesPerRow - 1)
+            }
+        case .ascii:
+            col = min(max(Int(floor(location.x / charWidth)), 0), bytesPerRow - 1)
+        }
+        return min(max(targetRow * bytesPerRow + col, 0), dataCount - 1)
+    }
+}
+
 private struct HexRowView: View {
     let rowIndex: Int
+    let rowCount: Int
     let bytesPerRow: Int
     let data: Data
     let matches: [HexMatch]
     let activeMatch: HexMatch?
+    @ObservedObject var selection: HexSelectionController
 
     var body: some View {
         let start = rowIndex * bytesPerRow
         let end = min(start + bytesPerRow, data.count)
+        let rowHasHover = selection.hoveredOffset.map { $0 >= start && $0 < end } ?? false
+        let rowHasSelection = selection.selectedRange.map { $0.overlaps(start..<end) } ?? false
 
-        HStack(spacing: 16) {
+        HStack(spacing: HexColumnLayout.columnSpacing) {
             Text(String(format: "%08X", start))
-                .foregroundStyle(.secondary)
-                .frame(width: 72, alignment: .leading)
+                .foregroundStyle(rowHasHover ? Color.accentColor : (rowHasSelection ? Color.primary : Color.secondary))
+                .frame(width: HexColumnLayout.offsetWidth, alignment: .leading)
 
             Text(buildHexAttributed(start: start, end: end))
-                .frame(width: 392, alignment: .leading)
+                .frame(width: HexColumnLayout.hexWidth, height: HexColumnLayout.rowHeight, alignment: .leading)
+                .contentShape(Rectangle())
+                .gesture(dragGesture(for: .hex))
+                .onContinuousHover { phase in
+                    handleHover(phase, start: start, end: end, pane: .hex)
+                }
 
             Text(buildASCIIAttributed(start: start, end: end))
-                .frame(width: 140, alignment: .leading)
+                .frame(width: HexColumnLayout.asciiWidth, height: HexColumnLayout.rowHeight, alignment: .leading)
+                .contentShape(Rectangle())
+                .gesture(dragGesture(for: .ascii))
+                .onContinuousHover { phase in
+                    handleHover(phase, start: start, end: end, pane: .ascii)
+                }
 
             Spacer(minLength: 0)
         }
-        .font(.system(size: 12, design: .monospaced))
-        .textSelection(.enabled)
+        .font(.system(size: HexColumnLayout.fontSize, design: .monospaced))
+        .padding(.horizontal, HexColumnLayout.horizontalPadding)
+        .frame(height: HexColumnLayout.rowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(rowIndex.isMultiple(of: 2) ? Color.clear : HexColumnLayout.alternateRowBackground)
+    }
+
+    private func handleHover(_ phase: HoverPhase, start: Int, end: Int, pane: HexSelectionPane) {
+        switch phase {
+        case .active(let location):
+            let offset = HexColumnLayout.byteOffset(
+                at: location,
+                startRow: rowIndex,
+                rowCount: rowCount,
+                bytesPerRow: bytesPerRow,
+                dataCount: data.count,
+                pane: pane
+            )
+            let clamped = (offset >= start && offset < end) ? offset : nil
+            if selection.hoveredOffset != clamped {
+                selection.hoveredOffset = clamped
+            }
+        case .ended:
+            if let current = selection.hoveredOffset, current >= start && current < end {
+                selection.hoveredOffset = nil
+            }
+        }
+    }
+
+    private func dragGesture(for pane: HexSelectionPane) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                let offset = HexColumnLayout.byteOffset(
+                    at: value.location,
+                    startRow: rowIndex,
+                    rowCount: rowCount,
+                    bytesPerRow: bytesPerRow,
+                    dataCount: data.count,
+                    pane: pane
+                )
+                selection.updateDrag(byteOffset: offset, pane: pane)
+            }
+            .onEnded { value in
+                let offset = HexColumnLayout.byteOffset(
+                    at: value.location,
+                    startRow: rowIndex,
+                    rowCount: rowCount,
+                    bytesPerRow: bytesPerRow,
+                    dataCount: data.count,
+                    pane: pane
+                )
+                selection.endDrag(byteOffset: offset)
+            }
+    }
+
+    private func isSelected(_ byteOffset: Int) -> Bool {
+        guard let range = selection.selectedRange else { return false }
+        return range.contains(byteOffset)
+    }
+
+    private func selectionColor(for pane: HexSelectionPane) -> Color {
+        selection.lastPane == pane
+            ? HexColumnLayout.primarySelectionBackground
+            : HexColumnLayout.secondarySelectionBackground
     }
 
     private func highlightState(for byteOffset: Int) -> Int {
@@ -470,23 +771,44 @@ private struct HexRowView: View {
 
     private func buildHexAttributed(start: Int, end: Int) -> AttributedString {
         var result = AttributedString()
+        let selColor = selectionColor(for: .hex)
         for i in 0..<bytesPerRow {
+            let offset = start + i
+            let prevState = (i > 0 && offset < end) ? highlightState(for: offset - 1) : 0
+            let state = (offset < end) ? highlightState(for: offset) : 0
+            let bridgeColor: Color? = {
+                guard i > 0 && offset < end else { return nil }
+                if isSelected(offset - 1) && isSelected(offset) { return selColor }
+                if !isSelected(offset - 1) && !isSelected(offset) {
+                    if prevState == 2 && state == 2 { return Color.accentColor }
+                    if prevState == 1 && state == 1 { return HexColumnLayout.otherMatchBackground }
+                }
+                return nil
+            }()
             if i == 8 {
-                result.append(AttributedString(" "))
+                var gap = AttributedString(" ")
+                if let bridgeColor { gap.backgroundColor = bridgeColor }
+                result.append(gap)
             }
             if i > 0 {
-                result.append(AttributedString(" "))
+                var space = AttributedString(" ")
+                if let bridgeColor { space.backgroundColor = bridgeColor }
+                result.append(space)
             }
-            let offset = start + i
             if offset < end {
                 let byte = data[data.startIndex + offset]
                 var chunk = AttributedString(String(format: "%02X", byte))
-                let state = highlightState(for: offset)
-                if state == 2 {
+                if isSelected(offset) {
+                    chunk.backgroundColor = selColor
+                } else if state == 2 {
                     chunk.backgroundColor = Color.accentColor
                     chunk.foregroundColor = .white
                 } else if state == 1 {
-                    chunk.backgroundColor = Color.yellow.opacity(0.35)
+                    chunk.backgroundColor = HexColumnLayout.otherMatchBackground
+                } else if selection.hoveredOffset == offset {
+                    chunk.backgroundColor = HexColumnLayout.hoverBackground
+                } else if !i.isMultiple(of: 2) {
+                    chunk.backgroundColor = HexColumnLayout.alternateColumnBackground
                 }
                 result.append(chunk)
             } else {
@@ -498,6 +820,7 @@ private struct HexRowView: View {
 
     private func buildASCIIAttributed(start: Int, end: Int) -> AttributedString {
         var result = AttributedString()
+        let selColor = selectionColor(for: .ascii)
         for offset in start..<end {
             let byte = data[data.startIndex + offset]
             let charStr: String
@@ -508,11 +831,15 @@ private struct HexRowView: View {
             }
             var chunk = AttributedString(charStr)
             let state = highlightState(for: offset)
-            if state == 2 {
+            if isSelected(offset) {
+                chunk.backgroundColor = selColor
+            } else if state == 2 {
                 chunk.backgroundColor = Color.accentColor
                 chunk.foregroundColor = .white
             } else if state == 1 {
-                chunk.backgroundColor = Color.yellow.opacity(0.35)
+                chunk.backgroundColor = HexColumnLayout.otherMatchBackground
+            } else if selection.hoveredOffset == offset {
+                chunk.backgroundColor = HexColumnLayout.hoverBackground
             }
             result.append(chunk)
         }
