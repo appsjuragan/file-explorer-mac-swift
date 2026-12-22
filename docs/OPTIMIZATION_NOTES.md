@@ -13,7 +13,9 @@ SwiftUI, Quick Look or FSEvents has not been compiled: run `swift build && swift
   order. Cloud files that are not on the Mac are skipped, because reading them would download them.
 - **Viewer:** `MediaViewer` covers the window while `ExplorerModel.viewedItem` is set. It decodes to
   the screen's size (4096 px at most), and one file at a time. The details pane and the viewer share
-  `PreviewLoader.loadMedia`. The strip below reuses the grid's recycled cells.
+  `PreviewLoader.loadMedia`. It opens from Gallery and icon/thumbnail modes (`extraLarge`, `large`,
+  `medium`, `small`), and steps/filmstrips strictly through `ExplorerModel.viewerMediaItems`. The strip
+  below reuses the grid's recycled cells.
 - Items a view stops showing also leave the selection (`setLayout`). Before, hiding hidden items
   kept them selected, so Delete could act on files that were not on screen.
 - Files of 32 MB and more show Quick Look's rough thumbnail first, then the real one. Files Quick

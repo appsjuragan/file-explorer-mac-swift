@@ -24,6 +24,7 @@ Latest package: `File-Explorer-replace-Finder.zip` (contains everything listed h
 | 3 | A memorable app icon | Golden folder with a compass, wired into the build | `packaging/icon/` |
 | 4 | Transparent compression (afsctool-style) with name colors | Compress / Decompress in place; navy and teal names | `COMPRESSION_NOTES.md` |
 | 5 | Replace Finder, run at login, indexing, DMG installer | First-run panel, background mode, name index, `build-dmg.sh` | `FINDER_REPLACEMENT_NOTES.md` |
+| 6 | Gallery, full-window media viewer, Hex viewer, Trash | Masonry photo wall, in-window `MediaViewer` in Gallery & icon/thumbnail modes, Hex viewer with search, Windows Explorer–style Trash (`.DS_Store` `ptbN`/`ptbL` + fallback store, Restore, Original location / Date deleted) | `OPTIMIZATION_NOTES.md` |
 
 ### 1. Archives
 - Pure Swift readers running in-process; only system libraries (zlib, Compression, CommonCrypto).

@@ -92,7 +92,7 @@ Drag the thin dividers to resize the navigation and preview panes.
 
 **Tabs**
 
-- New tab: ⌘T. Close tab: ⌘W. New window: ⌘N.
+- New tab: ⌘T. Close tab: ⌘W. New window: ⌘N. Drag a tab outside the window to pop it out into a new window.
 - Right-click a folder › **Open in new tab**.
 - With **Restore Previous Session** on (File Explorer menu), tabs come back at the next launch.
 
@@ -115,6 +115,7 @@ Drag the thin dividers to resize the navigation and preview panes.
 | New folder | ⇧⌘N |
 | New text document | New menu in the command bar |
 | Open with another app | Right-click › Open with… |
+| View raw bytes (hex) | Right-click a file › View Hex (includes search) |
 | Share | The share button in the command bar |
 | Copy the path | Right-click › Copy as path |
 | Open in Terminal | ⌥⌘T, or right-click › Open in Terminal |
@@ -128,16 +129,34 @@ skip. A replaced file goes to the Trash.
 
 A progress card with a **Cancel** button appears at the bottom right during long operations.
 
+### Trash (Recycle Bin)
+
+Trash behaves like the Windows Explorer Recycle Bin while keeping `~/.Trash` compatible with Finder and the Dock:
+
+- **Original names:** Items display their original filenames instead of macOS's timestamped collision suffixes
+  (read from `.DS_Store` `ptbN`/`ptbL` records and a local fallback metadata store for items deleted from File Explorer).
+- **Columns:** In Details view, Trash shows **Name**, **Original location**, **Date deleted**, **Date modified**,
+  **Type**, and **Size**. You can sort by **Original location** or **Date deleted** from the column header or **Sort** menu.
+- **Restore:** Select one or more items and click **Restore** in the command bar or context menu (or right-click empty
+  space › **Restore all items**). Missing original parent folders are recreated automatically; if an item with the same
+  name already exists, the restored item gets a unique name instead of overwriting it.
+- **Delete permanently / Empty Trash:** Available from the command bar and context menus (⇧⌘⌫ empties the Trash).
+  Confirmation dialogs display the item's original name.
+- **Copying or dragging out:** Moving or copying an item from Trash to another folder uses its original filename.
+- The **Details pane**, **Properties** dialog, and tooltips also show **Original location** and **Date deleted**.
+
 ## 6. Views, sorting and grouping
 
 - **View** menu in the command bar: Details, List, Small, Tiles, Medium, Large and Extra large icons.
 - **Gallery** (View menu) turns the folder into a photo wall of its pictures, videos and audio files, and
   nothing else. Pictures keep their shape; hover over one to see its name. Audio files show their
-  cover art. **Double-click** a file (or press Return) to see it over the whole window, with the
-  others in a strip below: ← and → move through them, a click in the strip jumps to a file, Esc
-  closes. To open a file in another app, right-click it and choose Open with. Subfolders and other
-  files are hidden, not removed; pick any other view to see them again. Like the other views it is
-  remembered per folder. On Home, open a folder first.
+  cover art. Subfolders and other files are hidden, not removed; pick any other view to see them again.
+  Like the other views it is remembered per folder. On Home, open a folder first.
+- **Full-window media viewer:** In **Gallery** and in all icon/thumbnail modes (**Extra large**, **Large**,
+  **Medium**, and **Small** icons), **double-click** a picture, video, or audio file (or press Return) to
+  view it over the whole window instead of launching an external app. Other media files in the folder appear
+  in a filmstrip below (folders and non-media files are skipped): ← and → move through them, a click in the
+  strip jumps to a file, and Esc closes. To open a file in another app, right-click it and choose **Open with…**.
 - **Sort** menu: by name, date modified, type or size, ascending or descending. In Details view
   you can also click a column header.
 - **Group by** collects items under headings (for example by type or date).
