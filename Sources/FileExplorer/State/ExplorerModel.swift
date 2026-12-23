@@ -375,11 +375,20 @@ final class ExplorerModel: ObservableObject, Identifiable {
         }
     }
 
+    private var isInQuickAccess: Bool {
+        let std = PathUtils.standardized(currentPath)
+        if PathUtils.isTrash(std, homeDir: homeDir) { return true }
+        if quickLinks.contains(where: { $0.path != PathUtils.home && PathUtils.standardized($0.path) == std }) { return true }
+        if pinnedLinks.contains(where: { PathUtils.standardized($0.path) == std }) { return true }
+        return false
+    }
+
     private var settings: ItemOrdering.Settings {
         let view = currentFolderView
         return ItemOrdering.Settings(showHidden: showHidden, sortKey: view.sortKey,
                                      sortDirection: view.sortDirection, groupBy: view.groupBy,
-                                     mediaOnly: view.viewMode == .gallery)
+                                     mediaOnly: view.viewMode == .gallery,
+                                     hideSystemMetadata: isInQuickAccess)
     }
 
     var isHome: Bool { currentPath == PathUtils.home }
@@ -646,7 +655,8 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
         static func make(_ items: [FileItem], _ s: ItemOrdering.Settings) -> Loaded {
             let visible = ItemOrdering.visible(items, showHidden: s.showHidden, sortKey: s.sortKey,
-                                               direction: s.sortDirection, mediaOnly: s.mediaOnly)
+                                               direction: s.sortDirection, mediaOnly: s.mediaOnly,
+                                               hideSystemMetadata: s.hideSystemMetadata)
             var index = [String: Int](minimumCapacity: visible.count)
             for (i, item) in visible.enumerated() { index[item.path] = i }
             return Loaded(items: items, visible: visible, sections: ItemOrdering.sections(visible, groupBy: s.groupBy),
@@ -2109,9 +2119,13 @@ final class ExplorerModel: ObservableObject, Identifiable {
     func pin(_ path: String, name: String? = nil) {
         guard !PathUtils.isTrash(path, homeDir: homeDir), !isPinned(path) else { return }
         prefs.value.pinnedLinks.append(QuickLink(name: name ?? PathUtils.basename(path), path: path, icon: .documents))
+        if PathUtils.standardized(path) == PathUtils.standardized(currentPath) { recompute(settings) }
     }
 
-    func unpin(_ path: String) { prefs.value.pinnedLinks.removeAll { $0.path == path } }
+    func unpin(_ path: String) {
+        prefs.value.pinnedLinks.removeAll { $0.path == path }
+        if PathUtils.standardized(path) == PathUtils.standardized(currentPath) { recompute(settings) }
+    }
 
     @discardableResult
     func addCategory(name: String? = nil, paths: [String] = []) -> String {

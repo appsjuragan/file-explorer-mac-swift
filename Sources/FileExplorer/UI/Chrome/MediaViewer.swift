@@ -33,31 +33,28 @@ struct MediaViewer: View {
                         .padding(.bottom, 16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
-                    if isImageShown {
-                        MediaViewerGestures(
-                            canZoom: isStillImageShown,
-                            zoom: zoom,
-                            dragOffset: dragOffset,
-                            stageSize: currentStageSize,
-                            baseImageSize: fittedImageSize(in: currentStageSize),
-                            onSwipe: { model.stepViewer(by: $0) },
-                            onTransformChange: { newZoom, newOffset in
-                                zoom = newZoom
-                                dragOffset = newOffset
-                            },
-                            onToggleZoom: {
-                                toggleZoom(stageSize: currentStageSize)
-                            }
-                        )
-                    }
-                    if showsNavButtons {
-                        ViewerNavButtons(
-                            canPrevious: nav.canPrevious,
-                            canNext: nav.canNext,
-                            onPrevious: { model.stepViewer(by: -1) },
-                            onNext: { model.stepViewer(by: 1) }
-                        )
-                    }
+                    MediaViewerGestures(
+                        interceptsPointer: isImageShown,
+                        canZoom: isStillImageShown,
+                        zoom: zoom,
+                        dragOffset: dragOffset,
+                        stageSize: currentStageSize,
+                        baseImageSize: fittedImageSize(in: currentStageSize),
+                        onSwipe: { model.stepViewer(by: $0) },
+                        onTransformChange: { newZoom, newOffset in
+                            zoom = newZoom
+                            dragOffset = newOffset
+                        },
+                        onToggleZoom: {
+                            toggleZoom(stageSize: currentStageSize)
+                        }
+                    )
+                    ViewerNavButtons(
+                        canPrevious: nav.canPrevious,
+                        canNext: nav.canNext,
+                        onPrevious: { model.stepViewer(by: -1) },
+                        onNext: { model.stepViewer(by: 1) }
+                    )
                 }
                 .onAppear { stageSize = currentStageSize }
                 .onChange(of: currentStageSize) { newSize in
@@ -103,13 +100,6 @@ struct MediaViewer: View {
     private var isStillImageShown: Bool {
         if case .image(_, isAnimated: false) = payload { return true }
         return false
-    }
-
-    private var showsNavButtons: Bool {
-        switch payload {
-        case .image, .audio: return true
-        default: return false
-        }
     }
 
     private var navigationState: (canPrevious: Bool, canNext: Bool) {
@@ -262,6 +252,7 @@ struct MediaViewer: View {
 /// (1x–8x) without lag, two-finger scroll or drag pans smoothly inside image bounds when zoomed,
 /// and double-click / smart zoom toggles between fit and 2x.
 private struct MediaViewerGestures: NSViewRepresentable {
+    let interceptsPointer: Bool
     let canZoom: Bool
     let zoom: CGFloat
     let dragOffset: CGSize
@@ -282,6 +273,7 @@ private struct MediaViewerGestures: NSViewRepresentable {
     }
 
     private func apply(to view: GestureView) {
+        view.interceptsPointer = interceptsPointer
         view.canZoom = canZoom
         view.stageSize = stageSize
         view.baseImageSize = baseImageSize
@@ -292,6 +284,9 @@ private struct MediaViewerGestures: NSViewRepresentable {
     }
 
     final class GestureView: NSView {
+        private enum ScrollAxis { case undetermined, horizontal, vertical }
+
+        var interceptsPointer = true
         var canZoom = true
         var stageSize: CGSize = .zero
         var baseImageSize: CGSize = .zero
@@ -304,12 +299,37 @@ private struct MediaViewerGestures: NSViewRepresentable {
         private var isGesturing = false
         private var swipeAccumulator: CGFloat = 0
         private var didSwipeInGesture = false
+        private var scrollAxis: ScrollAxis = .undetermined
         private var lastDiscreteScrollTime: TimeInterval = 0
         private var lastDragPoint: NSPoint?
+        private var scrollMonitor: Any?
 
         private static let minZoom: CGFloat = 1
         private static let maxZoom: CGFloat = 8
         private static let swipeThreshold: CGFloat = 45
+
+        deinit {
+            if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, scrollMonitor == nil else { return }
+            // Monitor scrollWheel at the window level so two-finger horizontal swipes navigate
+            // even over AVPlayerView / audio controls instead of being captured as timeline scrubbing.
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, self.handleScrollWheel(event) else { return event }
+                return nil
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil, let scrollMonitor {
+                NSEvent.removeMonitor(scrollMonitor)
+                self.scrollMonitor = nil
+            }
+        }
 
         func syncTransform(zoom: CGFloat, offset: CGSize) {
             guard !isGesturing else { return }
@@ -317,13 +337,18 @@ private struct MediaViewerGestures: NSViewRepresentable {
             liveOffset = offset
         }
 
-        override func scrollWheel(with event: NSEvent) {
+        /// Returns `true` when the scroll event was consumed (pan or horizontal swipe).
+        private func handleScrollWheel(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return false }
+            let local = convert(event.locationInWindow, from: nil)
+            guard bounds.contains(local) else { return false }
+
             let isDiscrete = !event.hasPreciseScrollingDeltas
             let scale: CGFloat = isDiscrete ? 10 : 1
             let dx = event.scrollingDeltaX * scale
             let dy = event.scrollingDeltaY * scale
 
-            // While zoomed in, two-finger scroll (including momentum) pans the image smoothly.
+            // While zoomed in on a still image, two-finger scroll (including momentum) pans smoothly.
             if canZoom && liveZoom > 1.001 {
                 let proposed = CGSize(width: liveOffset.width + dx, height: liveOffset.height + dy)
                 let clamped = MediaViewer.clampOffset(proposed, zoom: liveZoom, stageSize: stageSize, baseImageSize: baseImageSize)
@@ -331,42 +356,74 @@ private struct MediaViewerGestures: NSViewRepresentable {
                     liveOffset = clamped
                     onTransformChange?(liveZoom, clamped)
                 }
-                return
+                return true
             }
-
-            // Ignore momentum frames so a single flick never skips multiple items.
-            guard event.momentumPhase.isEmpty else { return }
 
             if event.phase == .began {
                 swipeAccumulator = 0
                 didSwipeInGesture = false
+                scrollAxis = .undetermined
             } else if isDiscrete && (event.timestamp - lastDiscreteScrollTime) > 0.25 {
                 swipeAccumulator = 0
                 didSwipeInGesture = false
+                scrollAxis = .undetermined
             }
             if isDiscrete { lastDiscreteScrollTime = event.timestamp }
 
-            guard !didSwipeInGesture else {
-                if event.phase == .ended || event.phase == .cancelled {
-                    swipeAccumulator = 0
+            // Swallow momentum frames of a horizontal swipe so flicks neither skip extra items
+            // nor leak into AVPlayerView scrubbing after fingers lift.
+            if !event.momentumPhase.isEmpty {
+                let wasHorizontal = scrollAxis == .horizontal || didSwipeInGesture
+                if event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                    scrollAxis = .undetermined
                     didSwipeInGesture = false
+                    swipeAccumulator = 0
                 }
-                return
+                return wasHorizontal
             }
 
-            if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 1.2 {
-                // AppKit scrollingDeltaX < 0 means content moves left (advance to next item).
-                swipeAccumulator += dx
-                if abs(swipeAccumulator) >= Self.swipeThreshold {
-                    didSwipeInGesture = true
-                    onSwipe?(swipeAccumulator < 0 ? 1 : -1)
+            if scrollAxis == .undetermined {
+                let adx = abs(event.scrollingDeltaX)
+                let ady = abs(event.scrollingDeltaY)
+                if adx > ady * 1.2 && adx >= (isDiscrete ? 0.1 : 1.0) {
+                    scrollAxis = .horizontal
+                } else if ady > adx * 1.2 && ady >= (isDiscrete ? 0.1 : 1.0) {
+                    scrollAxis = .vertical
+                } else if adx > ady {
+                    // Prevent tiny initial horizontal wobble from triggering AVPlayerView scrubbing.
+                    return true
                 }
+            }
+
+            if scrollAxis == .vertical {
+                if event.phase == .ended || event.phase == .cancelled {
+                    scrollAxis = .undetermined
+                }
+                return false
+            }
+
+            if scrollAxis == .horizontal {
+                if !didSwipeInGesture {
+                    // AppKit scrollingDeltaX < 0 means content moves left (advance to next item).
+                    swipeAccumulator += dx
+                    if abs(swipeAccumulator) >= Self.swipeThreshold {
+                        didSwipeInGesture = true
+                        onSwipe?(swipeAccumulator < 0 ? 1 : -1)
+                    }
+                }
+                if event.phase == .ended || event.phase == .cancelled {
+                    swipeAccumulator = 0
+                    // Keep didSwipeInGesture until any momentum phase finishes (or next .began).
+                }
+                return true
             }
 
             if event.phase == .ended || event.phase == .cancelled {
                 swipeAccumulator = 0
                 didSwipeInGesture = false
+                scrollAxis = .undetermined
             }
+            return false
         }
 
         override func magnify(with event: NSEvent) {
@@ -448,7 +505,7 @@ private struct MediaViewerGestures: NSViewRepresentable {
 
         override var acceptsFirstResponder: Bool { false }
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let superview else { return nil }
+            guard interceptsPointer, let superview else { return nil }
             return bounds.contains(convert(point, from: superview)) ? self : nil
         }
     }

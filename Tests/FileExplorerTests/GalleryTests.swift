@@ -18,6 +18,18 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(ItemOrdering.visible(folder, showHidden: true, sortKey: .name, direction: .ascending).count, folder.count)
     }
 
+    func testQuickAccessAlwaysHidesDSStoreAndLocalized() {
+        let folder = [item("Photos Library.photoslibrary", isDirectory: true),
+                      item(".DS_Store"), item(".localized"), item(".env")]
+        let normal = ItemOrdering.visible(folder, showHidden: true, sortKey: .name, direction: .ascending,
+                                          hideSystemMetadata: false)
+        XCTAssertEqual(normal.map(\.name), ["Photos Library.photoslibrary", ".DS_Store", ".env", ".localized"])
+
+        let quickAccess = ItemOrdering.visible(folder, showHidden: true, sortKey: .name, direction: .ascending,
+                                               hideSystemMetadata: true)
+        XCTAssertEqual(quickAccess.map(\.name), ["Photos Library.photoslibrary", ".env"])
+    }
+
     func testParallelSortMatchesTheStandardSort() {
         for count in [0, 1, ItemOrdering.parallelSortMinimum, ItemOrdering.parallelSortMinimum * 2 + 7] {
             // Sizes repeat, so this also checks that equal items keep their order.

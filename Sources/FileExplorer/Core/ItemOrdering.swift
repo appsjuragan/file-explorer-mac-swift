@@ -10,14 +10,22 @@ enum ItemOrdering {
         var groupBy: GroupKey
         /// Gallery view: only pictures, videos and audio files.
         var mediaOnly = false
+        /// Quick access folders: always hide `.DS_Store` and `.localized`.
+        var hideSystemMetadata = false
     }
+
+    static let alwaysHiddenInQuickAccess: Set<String> = [".ds_store", ".localized"]
 
     /// Hidden filter + sort. Folders always come first, ties fall back to name order
     /// in both directions (stable, predictable output instead of on-disk order).
     static func visible(_ items: [FileItem], showHidden: Bool, sortKey: SortKey,
-                        direction: SortDirection, mediaOnly: Bool = false) -> [FileItem] {
+                        direction: SortDirection, mediaOnly: Bool = false,
+                        hideSystemMetadata: Bool = false) -> [FileItem] {
         let filtered = items.filter {
-            (showHidden || !$0.isHidden) && (!mediaOnly || FileKinds.mediaKinds.contains($0.kind))
+            if hideSystemMetadata && alwaysHiddenInQuickAccess.contains($0.name.lowercased()) {
+                return false
+            }
+            return (showHidden || !$0.isHidden) && (!mediaOnly || FileKinds.mediaKinds.contains($0.kind))
         }
         let sign = direction == .ascending ? 1 : -1
         return sortedInParallel(filtered) { a, b in
