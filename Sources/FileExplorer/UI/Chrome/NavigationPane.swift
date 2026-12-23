@@ -502,6 +502,7 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
     private var lastCurrentPath = ""
     private var lastTheme: AppThemeID?
     private var pendingScrollPath: String?
+    private var suppressNextScrollSync = false
     private var dropTargetRow: Int?
     private var boundsObserver: NSObjectProtocol?
 
@@ -581,7 +582,10 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
         let pathChanged = model.currentPath != lastCurrentPath
         if pathChanged {
             lastCurrentPath = model.currentPath
-            if model.currentPath != PathUtils.home {
+            if suppressNextScrollSync {
+                suppressNextScrollSync = false
+                pendingScrollPath = nil
+            } else if model.currentPath != PathUtils.home {
                 pendingScrollPath = model.currentPath
             } else {
                 pendingScrollPath = nil
@@ -918,7 +922,17 @@ private final class NavigationTreeController: NSObject, NSTableViewDataSource, N
         case .newCategoryButton:
             _ = model.addCategory()
         case .node(let node):
-            model.navigate(to: node.path)
+            switch node.kind {
+            case .quickLink, .categoryItem:
+                // Stay on the clicked Quick access / category row instead of expanding and jumping to the drive tree.
+                pendingScrollPath = nil
+                if node.path != model.currentPath {
+                    suppressNextScrollSync = true
+                }
+                model.navigate(to: node.path, syncTree: false)
+            default:
+                model.navigate(to: node.path)
+            }
         }
     }
 

@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let explicitChoiceSenders: Set<String> = ["com.apple.finder", "com.apple.dock"]
 
     private var isLaunchingAtLogin = false
+    private var isReopening = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         isLaunchingAtLogin = FinderReplacement.isLaunchingAtLogin
@@ -70,10 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    /// Re-clicking the Dock icon after the last window was closed must bring back a window.
-    /// SwiftUI does not reliably recreate a WindowGroup window on reopen when the app keeps
-    /// running in the background after the last window is closed, and its captured
-    /// `openWindow` action only works once the app is active — so activate first, then open.
+    /// Re-clicking the Dock icon after the last window was closed must bring back a single
+    /// window (restoring the latest closed session), never duplicates.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if sender.isHidden { sender.unhide(nil) }
         let regularWindows = sender.windows.filter(Self.isRegularWindow)
@@ -81,20 +80,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let miniaturized = regularWindows.first(where: \.isMiniaturized) {
             sender.activate(ignoringOtherApps: true)
             miniaturized.deminiaturize(nil)
-            return true
+            return false
         }
+        guard !isReopening else { return false }
+        isReopening = true
+        let startCount = WindowRegistry.shared.windowRegistrationCount
         sender.activate(ignoringOtherApps: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            WindowRegistry.shared.openWindow?()
-            // Second chance: the very first open attempt can be swallowed while the app is
-            // still finishing activation, so verify and retry once.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                if !sender.windows.contains(where: { Self.isRegularWindow($0) && $0.isVisible && !$0.isMiniaturized }) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            let hasWindow = sender.windows.contains { Self.isRegularWindow($0) && $0.isVisible && !$0.isMiniaturized }
+            if !hasWindow && WindowRegistry.shared.windowRegistrationCount == startCount {
+                WindowRegistry.shared.openWindow?()
+            }
+            // Retry once only if no window was created at all (not while the first window is still laying out).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self else { return }
+                self.isReopening = false
+                let hasAny = sender.windows.contains { Self.isRegularWindow($0) && $0.isVisible && !$0.isMiniaturized }
+                if !hasAny && WindowRegistry.shared.windowRegistrationCount == startCount {
                     WindowRegistry.shared.openWindow?()
                 }
             }
         }
-        return true
+        return false
     }
 
     /// True for normal app windows (main Explorer and Help windows), excluding panels,

@@ -510,6 +510,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
             self.quickLinks = links.map { $0.icon == .home ? QuickLink(name: $0.name, path: PathUtils.home, icon: .home) : $0 }
             self.drives = drives
             self.cloudRoots = roots
+            if self.isInQuickAccess && !self.items.isEmpty {
+                self.recompute(self.settings)
+            }
         }
         refreshCloudMounts()
     }
@@ -741,7 +744,7 @@ final class ExplorerModel: ObservableObject, Identifiable {
 
     // MARK: - Navigation
 
-    func navigate(to path: String, replace: Bool = false, select: String? = nil) {
+    func navigate(to path: String, replace: Bool = false, select: String? = nil, syncTree: Bool = true) {
         pendingSelectPath = select
         updateActiveTab { tab in
             if replace { tab.history[tab.index] = path }
@@ -750,10 +753,10 @@ final class ExplorerModel: ObservableObject, Identifiable {
                 tab.index = tab.history.count - 1
             }
         }
-        show(path, select: select)
+        show(path, select: select, syncTree: syncTree)
     }
 
-    private func show(_ path: String, select: String? = nil) {
+    private func show(_ path: String, select: String? = nil, syncTree: Bool = true) {
         currentPath = path
         archiveLocation = path == PathUtils.home ? nil : archives.location(for: path)
         selection = select.map { [$0] } ?? []
@@ -769,7 +772,9 @@ final class ExplorerModel: ObservableObject, Identifiable {
             watcher.watch(path: path)
         }
         // Inside an archive the tree follows the folder that holds the archive file.
-        syncTreeToOpenedFolder(archiveLocation.map { PathUtils.parent($0.archivePath) } ?? path)
+        if syncTree {
+            syncTreeToOpenedFolder(archiveLocation.map { PathUtils.parent($0.archivePath) } ?? path)
+        }
         scheduleSessionSave()
     }
 
@@ -2650,10 +2655,12 @@ final class WindowRegistry {
     /// Opens a new window; set by the first window that appears. Needed when the app stays
     /// running with no windows and another app asks it to show a folder.
     var openWindow: (() -> Void)?
+    private(set) var windowRegistrationCount = 0
 
     func register(_ model: ExplorerModel) {
         boxes.removeAll { $0.model == nil }
         boxes.append(Box(model: model))
+        windowRegistrationCount += 1
         active = model
     }
 
